@@ -1,0 +1,3 @@
+# 可选：MySQL 8 后端（默认使用 SQLite，无需此文件）
+-r requirements.txt
+PyMySQL>=1.1,<2.0

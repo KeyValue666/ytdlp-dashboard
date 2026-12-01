@@ -1,0 +1,7 @@
+# 核心依赖（Python 3.9+）
+fastapi>=0.110,<1.0
+uvicorn>=0.27,<1.0
+pydantic>=2.5,<3.0
+
+# 说明：yt-dlp / FFmpeg / FFprobe 使用本机已安装的命令行程序，
+# 不通过 pip 安装，也不作为 Python 库调用。

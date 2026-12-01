@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>yt-dlp Dashboard · 本机解析与命令生成</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="30" height="30"><rect x="2" y="6" width="28" height="20" rx="5" fill="#2563eb"/><path d="M13 12.5v7l6-3.5-6-3.5z" fill="#fff"/></svg>
+      </div>
+      <div>
+        <h1>yt-dlp Dashboard</h1>
+        <p>本机解析视频 · 只生成命令，不替你下载</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span class="badge badge-local" title="服务仅监听回环地址">仅 127.0.0.1</span>
+      <div class="tool-status" id="toolStatus">正在检查本机工具…</div>
+      <button class="btn btn-ghost btn-sm" id="btnRefreshTools" type="button">重新检查</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- ============ 1. 解析 ============ -->
+    <section class="card" id="parseCard">
+      <div class="card-head">
+        <div class="step-num">1</div>
+        <div>
+          <h2>解析视频</h2>
+          <p class="sub">强制单视频（--no-playlist），不会解析整个播放列表</p>
+        </div>
+      </div>
+
+      <div class="url-row">
+        <input id="urlInput" class="input" type="url" autocomplete="off" spellcheck="false"
+               placeholder="粘贴视频网址，例如 https://www.youtube.com/watch?v=…" aria-label="视频网址">
+        <button class="btn btn-primary" id="btnParse" type="button">解析</button>
+        <button class="btn btn-ghost hidden" id="btnRetry" type="button">重试</button>
+      </div>
+
+      <div class="cookie-box">
+        <label class="check">
+          <input type="checkbox" id="useCookies">
+          <span>使用本机 Chrome 登录状态解析会员格式（<code>--cookies-from-browser chrome</code>）</span>
+        </label>
+        <div class="cookie-extra">
+          <label for="chromeProfile">Chrome profile（可选）</label>
+          <input id="chromeProfile" class="input input-sm" type="text" autocomplete="off"
+                 placeholder="留空使用默认配置；例如 Default / Profile 1" aria-label="Chrome profile 名称">
+          <span class="hint">Cookie 只由本机 yt-dlp 从本机 Chrome 读取；应用不读取、不保存、不显示 Cookie 内容。</span>
+        </div>
+      </div>
+
+      <div class="status hidden" id="parseStatus"></div>
+      <div class="error-box hidden" id="parseError"></div>
+    </section>
+
+    <!-- ============ 2. 解析结果与格式选择 ============ -->
+    <section class="card hidden" id="resultCard">
+      <div class="card-head">
+        <div class="step-num">2</div>
+        <div>
+          <h2>视频信息与格式</h2>
+          <p class="sub">全部来自 yt-dlp 实际解析结果，不预设画质或码率</p>
+        </div>
+      </div>
+
+      <div class="video-meta" id="videoMeta"></div>
+      <div class="auth-banner hidden" id="authBanner"></div>
+
+      <div class="tabs" id="mediaTabs" role="tablist">
+        <button class="tab" data-media="video_audio" type="button" role="tab">视频 + 音频</button>
+        <button class="tab" data-media="audio" type="button" role="tab">仅音频</button>
+        <button class="tab" data-media="video" type="button" role="tab">仅视频</button>
+      </div>
+      <div class="tab-note" id="tabNote"></div>
+      <div id="formatArea"></div>
+    </section>
+
+    <!-- ============ 3. 输出设置 ============ -->
+    <section class="card hidden" id="outputCard">
+      <div class="card-head">
+        <div class="step-num">3</div>
+        <div>
+          <h2>保存位置与文件名</h2>
+          <p class="sub">音频 / 视频目录分别设置，选择会持久化到本机 SQLite</p>
+        </div>
+      </div>
+
+      <div class="path-notice">
+        浏览器出于安全限制不会直接暴露本机路径。可手动输入绝对路径，或点「浏览」由本机服务端在<strong>允许根目录</strong>内选择文件夹；HTML 文件选择器在这里读不到任意绝对路径。
+      </div>
+
+      <div class="form-grid">
+        <div class="field field-wide">
+          <label for="outputDir">输出目录 <span class="field-tag" id="dirKindTag">视频</span></label>
+          <div class="dir-row">
+            <input id="outputDir" class="input" type="text" autocomplete="off" spellcheck="false" aria-label="输出目录">
+            <button class="btn btn-ghost" id="btnBrowse" type="button">浏览…</button>
+            <button class="btn btn-ghost btn-sm" id="btnCheckDir" type="button">校验</button>
+          </div>
+          <div class="dir-status" id="dirStatus"></div>
+        </div>
+
+        <div class="field field-wide">
+          <label for="filename">下载文件名（不含扩展名）</label>
+          <input id="filename" class="input" type="text" autocomplete="off" spellcheck="false" aria-label="下载文件名">
+          <div class="name-hint" id="nameHint"></div>
+          <div class="name-actions">
+            <button class="btn btn-link" data-action="use-title" type="button">使用完整标题</button>
+            <button class="btn btn-link" data-action="use-song" type="button">使用推测曲名</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="extPolicy">扩展名 / 容器策略</label>
+          <select id="extPolicy" class="input">
+            <option value="auto">自动（按实际编码决定，推荐）</option>
+            <option value="mp4">MP4（仅当编码兼容）</option>
+            <option value="mkv">MKV（兼容容器）</option>
+            <option value="webm">WebM（仅当编码兼容）</option>
+            <option value="m4a">M4A（仅音频）</option>
+          </select>
+          <span class="hint">不兼容的组合会被后端拒绝并说明原因，不会为追求扩展名强制不兼容容器。</span>
+        </div>
+
+        <div class="field">
+          <label class="check"><input type="checkbox" id="conflictGuard" checked><span>防覆盖 + 视频 ID 冲突保护</span></label>
+          <span class="hint">命令包含 <code>--no-overwrites</code>，输出模板附加 <code>[%(id)s]</code>。</span>
+        </div>
+      </div>
+
+      <div class="cookie-state" id="cookieState"></div>
+    </section>
+
+    <!-- ============ 4. 生成命令 ============ -->
+    <section class="card hidden" id="commandCard">
+      <div class="card-head">
+        <div class="step-num">4</div>
+        <div>
+          <h2>生成 zsh 命令</h2>
+          <p class="sub">命令只生成、不执行；复制到 macOS 终端后由你手动运行</p>
+        </div>
+      </div>
+      <div class="generate-row">
+        <button class="btn btn-primary" id="btnGenerate" type="button">生成命令</button>
+        <span class="generate-hint" id="generateHint"></span>
+      </div>
+      <div class="error-box hidden" id="commandError"></div>
+      <div class="command-box hidden" id="commandBox">
+        <div class="command-bar">
+          <span class="command-title">可复制命令</span>
+          <button class="btn btn-copy" id="btnCopy" type="button">复制命令</button>
+        </div>
+        <pre id="commandText"></pre>
+        <div class="command-detail" id="commandDetail"></div>
+        <div class="notes" id="commandNotes"></div>
+      </div>
+    </section>
+
+    <!-- ============ 设置持久化 ============ -->
+    <section class="card" id="settingsCard">
+      <div class="card-head">
+        <div class="step-num">⚙</div>
+        <div>
+          <h2>本机设置（持久化）</h2>
+          <p class="sub">仅保存目录、文件名规则与 Cookie 开关；不保存 Cookie、不保存解析结果</p>
+        </div>
+      </div>
+      <div class="form-grid">
+        <div class="field">
+          <label for="audioDir">音频输出目录</label>
+          <input id="audioDir" class="input" type="text" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="videoDir">视频输出目录</label>
+          <input id="videoDir" class="input" type="text" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="filenameRule">默认文件名规则</label>
+          <select id="filenameRule" class="input">
+            <option value="title">清理后的完整视频标题</option>
+            <option value="song">推测曲名（不确定时用完整标题）</option>
+          </select>
+        </div>
+        <div class="field">
+          <label class="check"><input type="checkbox" id="cookiesDefault"><span>默认勾选 Chrome Cookie 选项</span></label>
+          <span class="hint">只保存开关状态，不保存任何 Cookie。</span>
+        </div>
+        <div class="field field-wide">
+          <label for="allowedRoots">允许根目录（每行一个，目录浏览与输出目录限制在此范围内）</label>
+          <textarea id="allowedRoots" class="input textarea" rows="3" spellcheck="false"></textarea>
+          <div class="name-actions">
+            <button class="btn btn-link" data-action="roots-default" type="button">恢复服务端默认</button>
+          </div>
+        </div>
+      </div>
+      <div class="settings-actions">
+        <button class="btn btn-primary" id="btnSaveSettings" type="button">保存设置</button>
+        <span class="hint" id="settingsHint"></span>
+      </div>
+    </section>
+
+    <!-- ============ 安全说明 ============ -->
+    <section class="card notes-card">
+      <h2>安全边界说明</h2>
+      <ul id="securityNotes"></ul>
+    </section>
+  </main>
+
+  <footer>
+    <span>yt-dlp Dashboard · 本机工具</span>
+    <span>不下载、不上传、不保存 Cookie 与解析原始数据</span>
+  </footer>
+</div>
+
+<!-- 目录浏览弹窗 -->
+<div class="modal hidden" id="dirModal" role="dialog" aria-modal="true" aria-label="目录浏览">
+  <div class="modal-panel">
+    <div class="modal-head">
+      <h3>选择本机文件夹</h3>
+      <button class="btn btn-ghost btn-sm" id="btnCloseModal" type="button">关闭</button>
+    </div>
+    <div class="modal-path" id="modalPath"></div>
+    <div class="modal-roots" id="modalRoots"></div>
+    <div class="modal-list" id="modalList"></div>
+    <div class="modal-new hidden" id="modalNew">
+      <input id="newFolderName" class="input input-sm" type="text" autocomplete="off" placeholder="新文件夹名称">
+      <button class="btn btn-primary btn-sm" id="btnCreateFolder" type="button">创建</button>
+      <button class="btn btn-ghost btn-sm" id="btnCancelNew" type="button">取消</button>
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost btn-sm" id="btnParent" type="button">上一级</button>
+      <button class="btn btn-ghost btn-sm" id="btnNewFolder" type="button">新建文件夹</button>
+      <button class="btn btn-primary" id="btnPickDir" type="button">选择此目录</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast hidden" id="toast"></div>
+<script src="/static/app.js" defer></script>
+</body>
+</html>

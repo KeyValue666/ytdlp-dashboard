@@ -1,0 +1,198 @@
+# yt-dlp Dashboard
+
+在 macOS 本机运行的网页工具：粘贴视频网址 → 调用本机 `yt-dlp` 解析元数据和真实可用格式 → 选媒体类型、格式、目录、文件名 → 生成一条可复制到 zsh 终端执行的命令。
+
+**应用只解析和生成命令，绝不在后台下载文件、绝不执行生成的命令。**
+
+---
+
+## 1. 功能
+
+- 强制单视频解析：`--dump-single-json --skip-download --no-playlist`
+- 展示来源网站、标题、上传者、视频 ID、时长、发布日期、是否播放列表
+- 按 yt-dlp 实际结果列出纯音频流 / 纯视频流 / 已含音视频的合并格式，按清晰度与码率排序并标注「最高可用」
+- 每个格式显示 format ID、容器、音视频编码、分辨率、帧率、音频码率 / 采样率 / 声道、HDR、文件大小（区分「估算」与「未知」，不编造）
+- 三种模式：仅音频 / 视频加音频（单文件或视频流 + 音频流合并）/ 仅视频（仅在该类格式真实存在时可选）
+- 合并容器按实际编码决定：MP4 兼容组合优先 MP4，否则 MKV；不兼容时拒绝强制指定 MP4/WebM
+- 音频与视频目录分别设置并持久化；目录浏览限制在允许根路径内，做规范化、存在性、可写性、symlink 逃逸检查
+- 文件名可编辑，默认用清理后的标题；「推测曲名」按「曲名 - 艺人」结构保守切分，不确定就用完整标题，不编造
+- 可选 Chrome Cookie（`--cookies-from-browser chrome[:PROFILE]`），Cookie 只由本机 yt-dlp 读取
+- 生成完整 zsh 命令，一键复制并提示「命令已复制」
+- 显示 yt-dlp / FFmpeg / FFprobe 版本与检查结果
+
+---
+
+## 2. 目录结构
+
+```
+ytdlp-dashboard/
+├── AGENTS.md                 # 需求说明
+├── README.md                 # 本文档
+├── CHANGELOG.md              # 变更点
+├── .gitignore                # 忽略本机数据 / venv / .env / .workbuddy
+├── .env.example              # 配置示例（复制为 .env）
+├── requirements.txt          # 核心依赖
+├── requirements-mysql.txt    # 可选 MySQL 8 依赖
+├── app/
+│   ├── __init__.py
+│   ├── __main__.py           # 启动入口：python3 -m app
+│   ├── config.py             # 配置（强制回环绑定、允许根、限制项）
+│   ├── db.py                 # SQLite / 可选 MySQL 设置持久化
+│   ├── models.py             # 请求体校验（Pydantic）
+│   ├── security.py           # CSRF / Host / Origin / 限流 / 输入校验 / 错误脱敏
+│   ├── files.py              # 目录校验与浏览、文件名清理与曲名推测
+│   ├── ytdlp.py              # yt-dlp 参数数组调用、格式白名单化、内存缓存
+│   ├── command.py            # 容器决策 + shlex 安全转义的命令生成
+│   ├── api.py                # /api/* 路由
+│   ├── state.py              # 设置存储单例
+│   └── main.py               # FastAPI 装配
+├── static/
+│   ├── index.html            # 页面骨架
+│   ├── styles.css            # 样式（含窄屏适配）
+│   └── app.js                # 原生 JS 交互
+├── scripts/start.sh          # 本机启动脚本
+├── tests/test_core.py        # 离线自检（36 项）
+└── data/                     # 运行时生成，已忽略，不入库
+    └── settings.db           # SQLite 数据库
+```
+
+---
+
+## 3. 环境要求
+
+- macOS + Python 3.9+ + zsh
+- 本机已安装 `yt-dlp`、`FFmpeg`、`FFprobe`（用命令行调用，不作为 Python 库）
+  - 检查：`yt-dlp --version && ffmpeg -version && ffprobe -version`
+  - 安装：`brew install yt-dlp ffmpeg`（或 `pip install -U yt-dlp`）
+
+---
+
+## 4. 安装与启动
+
+```bash
+cd <项目目录>
+
+python3 -m venv .venv
+./.venv/bin/pip install -r requirements.txt
+
+# 推荐：只绑定 127.0.0.1，关闭访问日志，避免本机路径写进日志
+./scripts/start.sh
+# 等价于：
+./.venv/bin/python -m app
+
+# 也可显式指定回环地址（只允许 127.0.0.1 / localhost）
+./.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8765
+```
+
+打开 `http://127.0.0.1:8765`。端口由 `YTDLP_PORT` 控制，Host 在代码里被强制为回环地址，即使 `.env` 里写了公网地址也会被纠正。
+
+MySQL 8 可选后端：
+
+```bash
+./.venv/bin/pip install -r requirements-mysql.txt
+cp .env.example .env
+# 编辑 .env：YTDLP_DB_BACKEND=mysql 及 YTDLP_MYSQL_* 配置
+```
+
+---
+
+## 5. 配置与数据库
+
+复制 `.env.example` 为 `.env`（`.env` 已被 `.gitignore` 忽略）：
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `YTDLP_HOST` | `127.0.0.1` | 只允许 `127.0.0.1` / `localhost` / `::1` |
+| `YTDLP_PORT` | `8765` | 本机端口 |
+| `YTDLP_DB_BACKEND` | `sqlite` | `sqlite` 或 `mysql` |
+| `YTDLP_DB_PATH` | `data/settings.db` | SQLite 文件位置 |
+| `YTDLP_MYSQL_*` | — | 可选 MySQL 8 连接参数 |
+| `YTDLP_ALLOWED_ROOTS` | `~/Downloads:~/Movies:~/Music:~/Documents/ytdlp-dashboard` | 允许根目录，用 `:` 分隔 |
+| `YTDLP_ALLOW_ANY_OUTPUT_DIR` | `0` | 设为 `1` 才允许输出目录落在白名单外（不推荐） |
+| `YTDLP_PARSE_TIMEOUT` | `60` | 单次解析超时秒数 |
+| `YTDLP_MAX_OUTPUT_BYTES` | `8388608` | yt-dlp 输出上限，超限立即终止进程 |
+| `YTDLP_RATE_LIMIT` / `YTDLP_RATE_WINDOW` | `12` / `60` | 每 60 秒最多 12 次解析 |
+| `YTDLP_MIN_VERSION` | `2024.01.01` | 低于此版本给出警告 |
+
+**SQLite 是默认数据库**，首次启动自动建表，只保存用户设置：音频输出目录、视频输出目录、最近使用的文件名规则、Chrome Cookie 默认勾选状态、Chrome profile 名称、允许的目录根路径。不保存 Cookie、不保存 yt-dlp 原始 JSON、不保存解析结果、不保存下载历史。
+
+允许根目录也可以在页面「本机设置」里修改并持久化；服务端会拒绝系统目录、用户主目录本身、隐藏目录等敏感路径。数据库文件与所有运行数据都在 `.gitignore` 内，**不会进入 git**。
+
+---
+
+## 6. Cookie 的本机安全边界与失败处理
+
+- 复选框默认关闭。勾选后，解析命令和最终生成的命令都带 `--cookies-from-browser chrome`；填写 profile 时用 `chrome:PROFILE`（作为单个 argv 元素，profile 名称走字符白名单校验）。
+- Cookie **只由本机 yt-dlp 从本机 Chrome 读取**。应用不读取、不导出、不保存、不记录、不上传、不在页面或日志中显示 Cookie 内容；数据库只存「是否默认勾选」这个布尔值。
+- 服务只绑定 `127.0.0.1`；第三方站点请求会被 Host / Origin / `Sec-Fetch-Site` / CORS / CSRF 多层拒绝。
+- Chrome Cookie 数据库被锁定或解密失败时，返回明确建议（退出 Chrome 后重试、填写正确的 profile），**不自动重试、不打印认证数据**；错误文本经过脱敏。
+- 会员 / 登录受限判断只来自 yt-dlp 的实际报错或元数据 `availability` 字段，界面会标明判断依据，不靠预设猜测。
+
+---
+
+## 7. 安全设计（自检清单）
+
+| 项 | 实现 |
+| --- | --- |
+| 绑定地址 | 代码强制回环地址（127.0.0.1 / localhost / ::1），不接受任何公网地址 |
+| subprocess | 参数数组 + `shell=False` + `stdin=DEVNULL`；全项目无 `shell=True` / `os.system` / `eval` / `exec` |
+| URL 校验 | 仅 http/https；拒绝凭据、控制字符、本机 / 内网 / `.local` 地址（SSRF 防护） |
+| 输出限制 | 解析超时、`os.read` 分块累计、超 8MB 立即 `kill`；同一时刻只允许 1 个 yt-dlp 进程 |
+| 防滥用 | 解析限流（12 次/60 秒）+ 其它写操作限流；无自动重试 |
+| 请求来源 | Host 白名单、Origin / Referer 白名单、`Sec-Fetch-Site` 拒绝跨站、CORS 仅本机来源 |
+| CSRF | 进程内随机 token，所有 POST 必须带 `X-CSRF-Token`，使用常量时间比较 |
+| 数据外泄 | yt-dlp 返回字段走严格白名单；`url` / `http_headers` / `cookies` / `fragments` / 签名参数一律不出后端 |
+| 错误脱敏 | 隐藏 URL 路径与查询串、Cookie / 认证头、Cookie 数据库细节，并截断长度 |
+| 日志 | 关闭 uvicorn access log；只记录脱敏摘要，不记录完整 stderr / URL / 本机路径 |
+| 目录安全 | `realpath` 规范化、存在性 / 可写性检查、允许根白名单、拒绝隐藏目录与 symlink 逃逸、只列目录名 |
+| 命令生成 | 所有 argv 元素经 `shlex.quote`；格式 ID 必须命中本次解析缓存白名单；URL 取自服务端已校验缓存 |
+| 命令执行 | 生成的命令只作为字符串返回，网页与后端都不执行下载 |
+| 持久化 | 仅用户设置落盘；解析结果只存在进程内带 TTL 的缓存，重启即失效 |
+
+生成命令固定包含：`yt-dlp`、必要时 `--cookies-from-browser chrome[:PROFILE]`、`-f <选择器>`、`-P <目录>`、`-o <模板>`、必要时 `--merge-output-format`、`--no-overwrites`、`--no-playlist`、原始 URL。冲突保护默认在输出模板附加 `[%(id)s]`（yt-dlp 模板变量，不是 shell 变量），用户文件名中的 `%` 会转义为 `%%`。
+
+---
+
+## 8. 使用流程
+
+1. 顶部确认 `yt-dlp` / FFmpeg / FFprobe 检查结果。
+2. 粘贴网址 → 勾选（或不勾选）Chrome Cookie → 点「解析」。
+3. 查看视频信息；在「视频 + 音频 / 仅音频 / 仅视频」中切换，选择格式或一组视频流 + 音频流。
+4. 在「保存位置与文件名」确认目录（可手动输入绝对路径，或点「浏览」在允许根内选择 / 新建文件夹）、编辑文件名、选择扩展名策略。目录校验通过后自动持久化。
+5. 点「生成命令」→ 查看命令与容器判定依据 → 点「复制命令」（提示「命令已复制」）→ 粘贴到 macOS zsh 终端手动执行。
+6. 「本机设置」里可保存音频 / 视频目录、文件名规则、Cookie 默认状态、profile、允许根目录。
+
+未选格式、目录无效、文件名为空时「生成命令」按钮禁用。
+
+---
+
+## 9. 手动验收步骤
+
+1. **解析公开视频**：输入一个公开视频网址，点「解析」，确认标题、上传者、时长、格式列表出现，且播放列表链接只解析出单个视频。
+2. **切换音频 / 视频格式**：在三个分类 tab 间切换，确认只有 yt-dlp 实际返回的格式出现；换选不同清晰度 / 码率，确认「最高可用」「估算」「未知」「需要登录 / 可能需要会员」标记正确。
+3. **填写目录与文件名**：点「浏览」进入允许根内的子目录并新建文件夹；确认越界路径被拒绝；手动改文件名，用「使用完整标题 / 使用推测曲名」切换。
+4. **切换 Cookie 选项**：勾选 Chrome Cookie 并填 profile，重新解析，确认生成命令里出现 `--cookies-from-browser chrome:PROFILE`；取消勾选后消失。
+5. **复制命令**：生成命令后点复制，确认提示「命令已复制」；把命令贴到 zsh 里检查引号转义（含空格、`&`、单引号、`%` 的路径 / 文件名 / URL 都不能被 shell 拆开）。
+6. **重启后检查设置持久化**：保存设置 → 停掉服务 → 重新 `./scripts/start.sh` → 刷新页面，确认音频 / 视频目录、文件名规则、Cookie 默认状态、profile、允许根目录都还在。
+7. **异常与重试**：输入无效 URL、不可写目录、超时站点，确认有清晰错误信息、重试入口，且错误文本不含完整带签名的 URL、Cookie 或认证头。
+8. **离线自检**：`./.venv/bin/python -m unittest discover -s tests -v`（36 项，覆盖转义、SSRF、脱敏、容器决策、目录逃逸、静态 CR）。
+
+---
+
+## 10. 自检与代码审查
+
+```bash
+./.venv/bin/python -m compileall -q app
+./.venv/bin/python -m unittest discover -s tests -v
+```
+
+`tests/test_core.py` 中的静态审查会检查：全项目没有 `shell=True`、`os.system`、`eval`、`exec`；`ytdlp.py` 使用 `subprocess.Popen(..., shell=False)`；响应字段白名单不含敏感键；源码和测试中没有硬编码的真实用户绝对路径；前端不执行下载命令。
+
+---
+
+## 11. 注意事项
+
+- 应用不下载文件，也不保证目标站点可访问；解析能力取决于本机 `yt-dlp` 版本与网络。
+- 浏览器不会暴露本机真实路径，目录浏览由本机服务端在白名单内完成；若需要放到外接磁盘，在 `.env` 的 `YTDLP_ALLOWED_ROOTS` 中显式添加该目录。
+- 站点返回的格式、大小、可用性完全由 yt-dlp 决定：大小可能是「估算」或「未知」，应用不会补算或编造。
+- 本项目由 git 跟踪，`.env`、`data/`、`.venv/`、`.workbuddy/` 等含本机信息的内容均已忽略；提交前请确认没有把真实路径或凭据写进会被跟踪的文件。
