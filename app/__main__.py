@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import uvicorn
 
-from .config import CONFIG
+from .config import CONFIG, ensure_cli_on_path
 from .main import app
 
 
 def main() -> None:
+    added = ensure_cli_on_path()
     print(f"yt-dlp Dashboard 已启动：http://{CONFIG.host}:{CONFIG.port}（仅本机可访问）")
+    if added:
+        print(f"已补充命令行 PATH：{', '.join(added)}")
     uvicorn.run(
         app,
         host=CONFIG.host,

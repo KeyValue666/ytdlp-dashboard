@@ -31,6 +31,7 @@ ytdlp-dashboard/
 ├── CHANGELOG.md              # 变更点
 ├── .gitignore                # 忽略本机数据 / venv / .env / .workbuddy
 ├── .env.example              # 配置示例（复制为 .env）
+├── run.py                    # PyCharm / IDE 一键运行入口
 ├── requirements.txt          # 核心依赖
 ├── requirements-mysql.txt    # 可选 MySQL 8 依赖
 ├── app/
@@ -85,6 +86,38 @@ python3 -m venv .venv
 ```
 
 打开 `http://127.0.0.1:8765`。端口由 `YTDLP_PORT` 控制，Host 在代码里被强制为回环地址，即使 `.env` 里写了公网地址也会被纠正。
+
+### 在 PyCharm 中启动（macOS）
+
+**1. 选对解释器**（否则报 `ModuleNotFoundError: No module named 'fastapi'`）
+
+`PyCharm → Settings → Project: ytdlp-dashboard → Python Interpreter → Add Interpreter → Add Local Interpreter → Virtualenv Environment → Existing`，Interpreter 选 `<项目目录>/.venv/bin/python`。PyCharm 通常会自动识别 `.venv`，在右下角解释器选择器里直接选它即可。
+
+**2. 运行（推荐：右键一键）**
+
+打开项目根目录的 `run.py`，右键 → `Run 'run'`。或 `Run → Edit Configurations → + → Python`：
+
+- Script path：`<项目目录>/run.py`
+- Working directory：项目根目录
+- Python interpreter：上一步的 `.venv`
+
+`run.py` 等价 `python -m app`，并会按需把 Homebrew 的 bin 目录补进进程 PATH —— 从 Dock 启动的 PyCharm 不继承 shell 的 PATH，否则会出现「yt-dlp 未检测到」。
+
+**3. 不新增文件也能跑**
+
+`Run → Edit Configurations → + → Python`，把 `Script path` 下拉切换为 **Module name**，填 `app`；Working directory = 项目根目录；解释器 = `.venv`。这条走 `app/__main__.py`，同样会自动补 PATH。
+
+> 别用 PyCharm 自动生成的 `FastAPI` 运行配置，它可能覆盖 host 等参数。用普通 Python 配置，host 由代码强制为 `127.0.0.1`。
+
+**4. 打开浏览器**：`http://127.0.0.1:8765`。
+
+| 现象 | 处理 |
+| --- | --- |
+| `No module named 'fastapi'` | 解释器没选 `.venv` |
+| `No module named 'app'` | Working directory 不是项目根；或右键项目根 → `Mark Directory as → Sources Root` |
+| 页面能开但提示 `yt-dlp 未检测到` | 运行配置的 Environment variables 加 `PATH=/opt/homebrew/bin:/usr/local/bin:$PATH`；或分别设 `YTDLP_BIN`、`FFMPEG_BIN`、`FFPROBE_BIN` 为绝对路径（只放运行配置里，别写进会被 git 跟踪的文件） |
+| 端口被占用 | 在 `.env` 或运行配置里设 `YTDLP_PORT=8766`，允许的 Host / Origin 会自动跟着变 |
+| 浏览器打不开 | 只访问 `127.0.0.1:8765`，不要改 host |
 
 MySQL 8 可选后端：
 

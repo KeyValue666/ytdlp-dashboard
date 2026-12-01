@@ -1,5 +1,14 @@
 # 变更记录
 
+## v1.0.1 — 2026-12-01
+
+补充 PyCharm / IDE 启动支持。
+
+- 新增根目录 `run.py`：右键 `Run 'run'` 即可启动，等价 `python -m app`。
+- 新增 `app/config.py::ensure_cli_on_path()`：仅当找不到 `yt-dlp` 时，把 `/opt/homebrew/bin`、`/usr/local/bin` 前置追加到进程 PATH，解决从 Dock 启动的 PyCharm 不继承 shell PATH 导致工具检测失败的问题；不覆盖原有 PATH、不改系统设置。`app/__main__.py` 与 `run.py` 都调用它。
+- `README.md` 新增「在 PyCharm 中启动」章节（解释器选择、两种运行配置、常见报错排查）。
+- 版本号同步为 1.0.1。
+
 ## v1.0.0 — 2026-12-01
 
 首次完整实现，按 `AGENTS.md` 需求交付可运行的本机 yt-dlp 网页工具。

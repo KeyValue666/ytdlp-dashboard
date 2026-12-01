@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -154,3 +155,19 @@ def load_settings() -> Settings:
 
 
 CONFIG = load_settings()
+
+
+def ensure_cli_on_path() -> tuple[str, ...]:
+    """补齐命令行工具的 PATH。
+
+    从 Dock / Finder 启动的 PyCharm 通常不继承 shell 的 PATH，导致找不到
+    Homebrew 安装的 yt-dlp / FFmpeg。只在确实找不到 yt-dlp 时，把常见
+    Homebrew bin 目录前置追加到进程 PATH（不覆盖原有值、不改系统设置）。
+    """
+    if shutil.which("yt-dlp"):
+        return ()
+    candidates = ("/opt/homebrew/bin", "/usr/local/bin")
+    added = tuple(p for p in candidates if os.path.isdir(p))
+    if added:
+        os.environ["PATH"] = os.pathsep.join([*added, os.environ.get("PATH", "")])
+    return added
