@@ -6,7 +6,7 @@
   <meta name="referrer" content="no-referrer">
   <title>yt-dlp Dashboard · 本机解析与命令生成</title>
   <!-- 静态资源带版本号：改动前端时同步 bump，避免浏览器启发式强缓存复用旧副本 -->
-  <link rel="stylesheet" href="/static/styles.css?v=1.0.2">
+  <link rel="stylesheet" href="/static/styles.css?v=1.0.3">
 </head>
 <body>
 <div class="app">
@@ -227,11 +227,21 @@
         <div class="form-grid side-form">
           <div class="field">
             <label for="audioDir">音频输出目录</label>
-            <input id="audioDir" class="input" type="text" autocomplete="off" spellcheck="false">
+            <div class="dir-row">
+              <input id="audioDir" class="input" type="text" readonly autocomplete="off" spellcheck="false"
+                     title="点击选择文件夹" aria-label="音频输出目录，点击选择文件夹">
+              <button class="btn btn-ghost btn-sm" data-browse="audio" type="button">浏览…</button>
+            </div>
+            <span class="hint">只能从本机文件夹中选择，不支持手动输入路径。</span>
           </div>
           <div class="field">
             <label for="videoDir">视频输出目录</label>
-            <input id="videoDir" class="input" type="text" autocomplete="off" spellcheck="false">
+            <div class="dir-row">
+              <input id="videoDir" class="input" type="text" readonly autocomplete="off" spellcheck="false"
+                     title="点击选择文件夹" aria-label="视频输出目录，点击选择文件夹">
+              <button class="btn btn-ghost btn-sm" data-browse="video" type="button">浏览…</button>
+            </div>
+            <span class="hint">只能从本机文件夹中选择，不支持手动输入路径。</span>
           </div>
           <div class="field">
             <label for="filenameRule">默认文件名规则</label>
@@ -244,14 +254,6 @@
             <label class="check"><input type="checkbox" id="cookiesDefault"><span>默认勾选 Chrome Cookie 选项</span></label>
             <span class="hint">只保存开关状态，不保存任何 Cookie。</span>
           </div>
-          <div class="field field-wide">
-            <label for="allowedRoots">允许根目录（每行一个）</label>
-            <textarea id="allowedRoots" class="input textarea" rows="4" spellcheck="false"></textarea>
-            <span class="hint">目录浏览与输出目录限制在此范围内。</span>
-            <div class="name-actions">
-              <button class="btn btn-link" data-action="roots-default" type="button">恢复服务端默认</button>
-            </div>
-          </div>
         </div>
         <div class="settings-actions">
           <button class="btn btn-primary" id="btnSaveSettings" type="button">保存设置</button>
@@ -259,16 +261,6 @@
         </div>
       </section>
 
-      <section class="card side-card notes-card">
-        <div class="card-head side-head">
-          <div class="step-num step-gear">✓</div>
-          <div class="head-text">
-            <h2>安全边界说明</h2>
-            <p class="sub">本机运行，不对外提供服务</p>
-          </div>
-        </div>
-        <ul id="securityNotes"></ul>
-      </section>
     </aside>
   </div>
 
@@ -302,6 +294,6 @@
 </div>
 
 <div class="toast hidden" id="toast"></div>
-<script src="/static/app.js?v=1.0.2" defer></script>
+<script src="/static/app.js?v=1.0.3" defer></script>
 </body>
 </html>

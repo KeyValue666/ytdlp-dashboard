@@ -12,7 +12,7 @@
     parse: null, mediaType: 'video_audio', mode: 'muxed',
     singleId: '', splitVideo: '', splitAudio: '', selected: [],
     dirKind: 'video', dirValid: false, dirPath: '',
-    modalPath: '', modalParent: null, command: null,
+    modalPath: '', modalParent: null, modalTarget: 'output', command: null,
   };
 
   let toastTimer = null;
@@ -79,7 +79,6 @@
       state.roots = d.allowed_roots;
       state.defaults = { audio: d.default_audio_dir, video: d.default_video_dir };
       renderTools(d.tools);
-      renderSecurityNotes(d.security_notes);
       fillSettings(d);
       updateCookieState();
       await syncOutputDir();
@@ -103,21 +102,24 @@
     el.title = y.warning || (y.error || '');
   }
 
-  function renderSecurityNotes(notes) {
-    $('securityNotes').innerHTML = (notes || [])
-      .map((n) => `<li>${esc(n)}</li>`)
-      .join('');
+  // 侧栏目录只读：填入路径同时把完整路径放进 title，避免长路径被输入框裁掉后看不到
+  function setDirInput(id, path) {
+    const el = $(id);
+    el.value = path || '';
+    // 只有侧栏只读框可点击选择；主流程 outputDir 可编辑，不显示误导性提示
+    if (id === 'audioDir' || id === 'videoDir') {
+      el.title = path ? `${path}（点击选择文件夹）` : '点击选择文件夹';
+    }
   }
 
   function fillSettings(d) {
     const s = d.settings || {};
-    $('audioDir').value = s.audio_dir || state.defaults.audio;
-    $('videoDir').value = s.video_dir || state.defaults.video;
+    setDirInput('audioDir', s.audio_dir || state.defaults.audio);
+    setDirInput('videoDir', s.video_dir || state.defaults.video);
     $('filenameRule').value = s.filename_rule || 'title';
     $('cookiesDefault').checked = String(s.cookies_default) === '1';
     $('chromeProfile').value = s.chrome_profile || '';
     $('useCookies').checked = String(s.cookies_default) === '1';
-    $('allowedRoots').value = (d.allowed_roots || []).join('\n');
   }
 
   // ------------------------------------------------------------ 解析
@@ -465,7 +467,7 @@
         // 用户选择的目录持久化到 SQLite，重启后保留
         const key = state.dirKind === 'audio' ? 'audio_dir' : 'video_dir';
         await saveSettings({ [key]: r.path }, true);
-        $(state.dirKind === 'audio' ? 'audioDir' : 'videoDir').value = r.path;
+        setDirInput(state.dirKind === 'audio' ? 'audioDir' : 'videoDir', r.path);
       }
     } catch (e) {
       setDirStatus(`✗ 校验失败：${(e.payload && e.payload.message) || e.message}`, 'bad');
@@ -496,8 +498,20 @@
     }
   }
 
-  function openDirModal() {
-    state.modalPath = state.dirPath || $('outputDir').value.trim() || state.roots[0] || '';
+  // 目录浏览弹窗服务于三个字段：主流程输出目录、侧栏音频目录、侧栏视频目录。
+  function modalInputId(target) {
+    return target === 'audio' ? 'audioDir' : target === 'video' ? 'videoDir' : 'outputDir';
+  }
+
+  function openDirModal(target = 'output') {
+    state.modalTarget = target;
+    const id = modalInputId(target);
+    if (target === 'output') {
+      state.modalPath = state.dirPath || $(id).value.trim() || state.roots[0] || '';
+    } else {
+      const fallback = target === 'audio' ? state.defaults.audio : state.defaults.video;
+      state.modalPath = $(id).value.trim() || fallback || state.roots[0] || '';
+    }
     $('modalNew').classList.add('hidden');
     $('dirModal').classList.remove('hidden');
     loadDirs(state.modalPath);
@@ -526,7 +540,6 @@
       state.settings = r.settings;
       state.roots = r.allowed_roots;
       if (!silent) {
-        $('allowedRoots').value = (r.allowed_roots || []).join('\n');
         $('settingsHint').textContent = '已保存，重启服务后仍然保留。';
         toast('设置已保存（重启后保留）');
       }
@@ -547,7 +560,6 @@
       filename_rule: $('filenameRule').value,
       cookies_default: $('cookiesDefault').checked,
       chrome_profile: $('chromeProfile').value.trim(),
-      allowed_roots: $('allowedRoots').value.split('\n').map((s) => s.trim()).filter(Boolean),
     });
   }
 
@@ -689,10 +701,6 @@
           $('filename').value = state.parse.suggested_names.filename || state.parse.suggested_names.title || 'video';
           $('nameHint').textContent = `已切换为推测曲名：${state.parse.suggested_names.basis || ''}`;
         }
-        if (action === 'roots-default') {
-          $('allowedRoots').value = '';
-          saveSettings({ allowed_roots: [] });
-        }
         updateGenerateState();
       });
     });
@@ -707,7 +715,13 @@
       if (state.parse) applyDefaultFilename(state.parse.suggested_names);
     });
 
-    $('btnBrowse').addEventListener('click', openDirModal);
+    $('btnBrowse').addEventListener('click', () => openDirModal('output'));
+    document.querySelectorAll('[data-browse]').forEach((btn) => {
+      btn.addEventListener('click', () => openDirModal(btn.dataset.browse));
+    });
+    ['audioDir', 'videoDir'].forEach((id) => {
+      $(id).addEventListener('click', () => openDirModal(id === 'audioDir' ? 'audio' : 'video'));
+    });
     $('btnCloseModal').addEventListener('click', closeDirModal);
     $('btnParent').addEventListener('click', () => { if (state.modalParent) loadDirs(state.modalParent); });
     $('modalList').addEventListener('click', (e) => {
@@ -719,9 +733,15 @@
     $('btnCreateFolder').addEventListener('click', createFolder);
     $('newFolderName').addEventListener('keydown', (e) => { if (e.key === 'Enter') createFolder(); });
     $('btnPickDir').addEventListener('click', () => {
-      $('outputDir').value = state.modalPath;
+      const target = state.modalTarget;
+      setDirInput(modalInputId(target), state.modalPath);
       closeDirModal();
-      checkDir(true);
+      if (target === 'output') {
+        checkDir(true);
+      } else {
+        // 侧栏目录只读，值来自服务端目录浏览；由「保存设置」统一持久化
+        toast('已选择文件夹，点「保存设置」后重启仍保留');
+      }
     });
     $('dirModal').addEventListener('click', (e) => { if (e.target === $('dirModal')) closeDirModal(); });
 
