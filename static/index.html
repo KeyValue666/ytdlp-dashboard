@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <title>yt-dlp Dashboard · 本机解析与命令生成</title>
-  <link rel="stylesheet" href="/static/styles.css">
+  <!-- 静态资源带版本号：改动前端时同步 bump，避免浏览器启发式强缓存复用旧副本 -->
+  <link rel="stylesheet" href="/static/styles.css?v=1.0.2">
 </head>
 <body>
 <div class="app">
@@ -301,6 +302,6 @@
 </div>
 
 <div class="toast hidden" id="toast"></div>
-<script src="/static/app.js" defer></script>
+<script src="/static/app.js?v=1.0.2" defer></script>
 </body>
 </html>
