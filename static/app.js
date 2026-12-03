@@ -1,5 +1,6 @@
 /* yt-dlp Dashboard 前端：纯原生 JS，无构建流程、无外部依赖。
-   所有来自服务端 / 用户输入的内容插入 DOM 前一律 esc()。 */
+   所有来自服务端 / 用户输入的内容插入 DOM 前一律 esc() 或 textContent。
+   命令文本始终来自 /api/command 响应，前端不拼接、不执行。 */
 (() => {
   'use strict';
 
@@ -17,6 +18,7 @@
 
   let toastTimer = null;
   let dirTimer = null;
+  const overlayStack = [];
 
   // ------------------------------------------------------------ 基础工具
   function toast(msg) {
@@ -67,6 +69,16 @@
     return h ? `${h}:${pad(m)}:${pad(r)}` : `${m}:${pad(r)}`;
   }
 
+  function mediaLabel(t) {
+    return t === 'video_audio' ? '视频 + 音频' : t === 'audio' ? '仅音频' : '仅视频';
+  }
+
+  function shortPath(p) {
+    if (!p) return '—';
+    const parts = String(p).split('/').filter(Boolean);
+    return parts.length > 2 ? `…/${parts.slice(-2).join('/')}` : String(p);
+  }
+
   // ------------------------------------------------------------ 初始化
   async function init() {
     bindEvents();
@@ -83,30 +95,41 @@
       updateCookieState();
       await syncOutputDir();
     } catch (e) {
-      $('toolStatus').textContent = '初始化失败：请确认服务已启动';
-      $('toolStatus').className = 'tool-status bad';
+      renderToolsError('初始化失败：请确认服务已启动');
       toast(`初始化失败：${e.message}`);
     }
   }
 
   function renderTools(tools) {
-    const y = tools.ytdlp || {}, f = tools.ffmpeg || {}, p = tools.ffprobe || {};
+    const defs = [
+      ['yt-dlp', tools.ytdlp || {}],
+      ['FFmpeg', tools.ffmpeg || {}],
+      ['FFprobe', tools.ffprobe || {}],
+    ];
     const el = $('toolStatus');
-    const ok = y.ok && f.ok && p.ok;
-    el.className = `tool-status ${ok ? 'ok' : 'bad'}`;
-    const parts = [];
-    parts.push(y.ok ? `yt-dlp ${y.version_number || y.version}` : 'yt-dlp 未检测到');
-    parts.push(`${f.ok ? 'FFmpeg ✓' : 'FFmpeg ✗'} / ${p.ok ? 'FFprobe ✓' : 'FFprobe ✗'}`);
-    if (y.version_ok === false) parts.push('版本偏旧');
-    el.textContent = parts.join(' · ');
-    el.title = y.warning || (y.error || '');
+    el.className = 'tool-chips';
+    el.innerHTML = defs.map(([name, t]) => {
+      const ok = !!t.ok;
+      const label = name === 'yt-dlp' && ok ? `yt-dlp ${t.version_number || t.version || ''}`.trim() : name;
+      let detail = ok ? '就绪' : '未检测到';
+      if (ok && name === 'yt-dlp' && t.version_ok === false) detail = '版本偏旧';
+      const cls = ok ? (t.version_ok === false ? 'chip warn' : 'chip ok') : 'chip bad';
+      const tip = esc(t.warning || t.error || '');
+      return `<span class="${cls}" title="${tip}"><i class="chip-dot" aria-hidden="true"></i>` +
+        `<b>${esc(label)}</b><small>${esc(detail)}</small></span>`;
+    }).join('');
+  }
+
+  function renderToolsError(msg) {
+    const el = $('toolStatus');
+    el.className = 'tool-chips';
+    el.innerHTML = `<span class="chip bad"><i class="chip-dot" aria-hidden="true"></i><b>${esc(msg)}</b></span>`;
   }
 
   // 侧栏目录只读：填入路径同时把完整路径放进 title，避免长路径被输入框裁掉后看不到
   function setDirInput(id, path) {
     const el = $(id);
     el.value = path || '';
-    // 只有侧栏只读框可点击选择；主流程 outputDir 可编辑，不显示误导性提示
     if (id === 'audioDir' || id === 'videoDir') {
       el.title = path ? `${path}（点击选择文件夹）` : '点击选择文件夹';
     }
@@ -122,6 +145,64 @@
     $('useCookies').checked = String(s.cookies_default) === '1';
   }
 
+  // ------------------------------------------------------------ 通用覆盖层（焦点陷阱 / inert / 焦点还原）
+  function focusables(root) {
+    const sel = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])';
+    return [...root.querySelectorAll(sel)].filter((el) =>
+      !el.closest('.hidden') && el.getClientRects().length > 0);
+  }
+
+  function syncInert() {
+    const app = document.querySelector('.app');
+    const drawer = $('settingsDrawer');
+    const modal = $('dirModal');
+    const backdrop = $('settingsBackdrop');
+    const drawerOpen = !drawer.classList.contains('hidden');
+    const modalOpen = !modal.classList.contains('hidden');
+    if (app) { if (drawerOpen || modalOpen) app.setAttribute('inert', ''); else app.removeAttribute('inert'); }
+    if (drawer) { if (modalOpen) drawer.setAttribute('inert', ''); else drawer.removeAttribute('inert'); }
+    if (backdrop) { if (modalOpen) backdrop.setAttribute('inert', ''); else backdrop.removeAttribute('inert'); }
+  }
+
+  function openOverlay(el, trigger) {
+    overlayStack.push({ el, trigger: trigger || document.activeElement });
+    el.classList.remove('hidden');
+    syncInert();
+    const list = focusables(el);
+    if (list.length) list[0].focus();
+  }
+
+  function closeOverlay(el) {
+    el.classList.add('hidden');
+    let rec = null;
+    for (let i = overlayStack.length - 1; i >= 0; i -= 1) {
+      if (overlayStack[i].el === el) { rec = overlayStack.splice(i, 1)[0]; break; }
+    }
+    syncInert();
+    if (rec && rec.trigger && document.contains(rec.trigger)) {
+      try { rec.trigger.focus(); } catch (_) { /* 忽略焦点还原失败 */ }
+    }
+  }
+
+  function activeOverlay() {
+    return overlayStack.length ? overlayStack[overlayStack.length - 1].el : null;
+  }
+
+  function openDrawer() {
+    $('settingsBackdrop').classList.remove('hidden');
+    openOverlay($('settingsDrawer'), $('btnSettings'));
+  }
+
+  function closeDrawer() {
+    closeOverlay($('settingsDrawer'));
+    $('settingsBackdrop').classList.add('hidden');
+  }
+
+  function setRailExpanded(on) {
+    $('summaryRail').classList.toggle('expanded', on);
+    $('railToggle').setAttribute('aria-expanded', on ? 'true' : 'false');
+  }
+
   // ------------------------------------------------------------ 解析
   async function doParse() {
     const url = $('urlInput').value.trim();
@@ -130,12 +211,21 @@
     state.parse = null;
     state.command = null;
     state.selected = [];
+    $('videoSummaryCard').classList.add('hidden');
     $('resultCard').classList.add('hidden');
     $('outputCard').classList.add('hidden');
     $('commandCard').classList.add('hidden');
+    $('layout').classList.remove('has-result');
     $('parseError').classList.add('hidden');
+    $('parseOk').classList.add('hidden');
     $('btnRetry').classList.add('hidden');
+    $('commandBox').classList.add('hidden');
+    $('commandError').classList.add('hidden');
+    $('commandPlaceholder').classList.remove('hidden');
+    $('btnCopyRail').classList.add('hidden');
     $('btnParse').disabled = true;
+    $('btnParse').textContent = '解析中…';
+    $('parseCard').setAttribute('aria-busy', 'true');
     $('parseStatus').className = 'status';
     $('parseStatus').innerHTML = `<span class="spinner"></span>正在调用本机 yt-dlp 解析（最长 ${esc(state.limits.parse_timeout || 60)} 秒）…`;
     $('parseStatus').classList.remove('hidden');
@@ -151,25 +241,72 @@
       });
       state.parse = d;
       $('parseStatus').classList.add('hidden');
+      $('parseOk').textContent = '✓ 解析成功，下方已按步骤展开。可随时修改网址重新解析。';
+      $('parseOk').classList.remove('hidden');
       renderParseResult(d);
     } catch (e) {
       $('parseStatus').classList.add('hidden');
+      $('parseOk').classList.add('hidden');
       showParseError(e.payload || { message: e.message });
     } finally {
       $('btnParse').disabled = false;
+      $('btnParse').textContent = '开始解析';
+      $('parseCard').removeAttribute('aria-busy');
     }
   }
 
   function showParseError(p) {
     const code = p.code || 'ERROR';
+    const warnCodes = ['TIMEOUT', 'AUTH_REQUIRED', 'COOKIE_LOCKED', 'NETWORK_ERROR'];
+    const cls = warnCodes.indexOf(code) >= 0 ? 'is-warn' : (code === 'EMPTY_URL' ? 'is-neutral' : '');
     let html = `<div class="err-title">解析失败（${esc(code)}）</div><div>${esc(p.message || '未知错误')}</div>`;
     if (p.hint) html += `<div class="err-hint">建议：${esc(p.hint)}</div>`;
-    if (p.auth_required) html += '<div class="err-hint">该内容可能需要登录或会员权限：可勾选「使用本机 Chrome 登录状态」后重试。</div>';
+    if (p.auth_required) html += '<div class="err-hint">该内容可能需要登录或会员权限：可在「高级选项」勾选 Chrome Cookie 后重新解析。</div>';
     if (code === 'TIMEOUT') html += '<div class="err-hint">这是超时提示，可在 .env 中调大 YTDLP_PARSE_TIMEOUT 后重启服务。</div>';
-    if (code === 'COOKIE_LOCKED') html += '<div class="err-hint">应用不会自动重试，也不会读取或显示任何 Cookie / 认证数据。</div>';
-    $('parseError').innerHTML = html;
-    $('parseError').classList.remove('hidden');
+    if (code === 'NETWORK_ERROR') html += '<div class="err-hint">本机网络或代理不可用，请检查连接后重试。</div>';
+    if (code === 'COOKIE_LOCKED') html += '<div class="err-hint">Cookie 读取失败：请完全退出 Chrome 后重试，或检查 profile 名称。应用不会自动重试，也不会读取或显示任何 Cookie / 认证数据。</div>';
+    const el = $('parseError');
+    el.innerHTML = html;
+    el.className = `error-box ${cls}`;
+    el.classList.remove('hidden');
     $('btnRetry').classList.remove('hidden');
+  }
+
+  function renderVideoSummary(d) {
+    const v = d.video || {};
+    const auth = d.auth || {};
+    const src = v.source || '未知来源';
+    const domain = v.domain || '';
+    const seedText = domain || src || '?';
+    let seed = 0;
+    for (const ch of seedText) seed += ch.charCodeAt(0);
+    const tile = $('sourceTile');
+    tile.textContent = (domain || src).trim().charAt(0).toUpperCase() || '?';
+    tile.style.setProperty('--tile-hue', String(seed % 360));
+    $('summaryTitle').textContent = v.title || '未知标题';
+    $('playlistTag').textContent = v.is_playlist ? '已强制单视频' : '单视频';
+
+    let chips = `<span class="sum-chip">来源 ${esc(src)}${domain ? ` · ${esc(domain)}` : ''}</span>` +
+      `<span class="sum-chip">时长 ${esc(durationText(v.duration))}</span>` +
+      `<span class="sum-chip">上传者 ${esc(v.uploader || '未知')}</span>`;
+    chips += v.is_playlist
+      ? '<span class="sum-chip warn">播放列表 · 已强制单视频</span>'
+      : '<span class="sum-chip ok">单视频</span>';
+    if (auth.required) chips += '<span class="sum-chip warn">需要登录 / 可能需要会员</span>';
+    $('summaryChips').innerHTML = chips;
+  }
+
+  function renderFormatAvailability(d) {
+    const c = d.counts || {};
+    const parts = [`合并格式 ${c.muxed || 0}`, `纯视频 ${c.video || 0}`, `纯音频 ${c.audio || 0}`];
+    const unavailable = [];
+    if (!((c.muxed || 0) > 0) && !((c.video || 0) > 0 && (c.audio || 0) > 0)) unavailable.push('视频 + 音频');
+    if (!((c.audio || 0) > 0)) unavailable.push('仅音频');
+    if (!((c.video || 0) > 0)) unavailable.push('仅视频');
+    const el = $('formatAvailability');
+    el.textContent = `本次解析可用：${parts.join(' · ')}。` +
+      (unavailable.length ? `以下类型本次不可用（已禁用）：${unavailable.join('、')}。` : '');
+    el.className = `format-availability${unavailable.length ? ' has-warn' : ''}`;
   }
 
   function renderParseResult(d) {
@@ -187,10 +324,13 @@
       `<div class="meta-item${wide ? ' wide' : ''}"><div class="k">${esc(k)}</div><div class="v">${esc(val)}</div></div>`
     ).join('');
 
+    renderVideoSummary(d);
+    renderFormatAvailability(d);
+
     const auth = d.auth || {};
     if (auth.required) {
       $('authBanner').innerHTML = `<strong>需要登录 / 可能需要会员</strong>：${esc(auth.hint || '')}` +
-        `<br><span>判断依据：${esc(auth.source || 'yt-dlp 实际结果')}。未勾选 Chrome Cookie 时可勾选后重新解析。</span>`;
+        `<br><span>判断依据：${esc(auth.source || 'yt-dlp 实际结果')}。未勾选 Chrome Cookie 时可在「高级选项」勾选后重新解析。</span>`;
       $('authBanner').classList.remove('hidden');
     } else {
       $('authBanner').classList.add('hidden');
@@ -219,17 +359,23 @@
       ? `文件名依据：${names.basis}`
       : '默认文件名来自清理后的视频标题，可自由编辑。';
 
+    state.command = null;
+    $('layout').classList.add('has-result');
+    $('videoSummaryCard').classList.remove('hidden');
     $('resultCard').classList.remove('hidden');
     $('outputCard').classList.remove('hidden');
     $('commandCard').classList.remove('hidden');
     $('commandBox').classList.add('hidden');
     $('commandError').classList.add('hidden');
+    $('commandPlaceholder').classList.remove('hidden');
+    $('btnCopyRail').classList.add('hidden');
 
     resetSelectionForMedia();
     updateMediaTabs();
     renderFormats();
     syncOutputDir();
     updateCookieState();
+    renderSummary();
   }
 
   function applyDefaultFilename(names) {
@@ -263,13 +409,20 @@
   }
 
   function updateMediaTabs() {
-    [...document.querySelectorAll('#mediaTabs .tab')].forEach((t) => {
-      t.classList.toggle('active', t.dataset.media === state.mediaType);
+    const tabs = [...document.querySelectorAll('#mediaTabs .tab')];
+    let activeId = 'tab-va';
+    tabs.forEach((t) => {
+      const active = t.dataset.media === state.mediaType;
+      t.classList.toggle('active', active);
+      t.setAttribute('aria-selected', active ? 'true' : 'false');
+      t.tabIndex = active && !t.disabled ? 0 : -1;
+      if (active) activeId = t.id;
     });
+    $('formatArea').setAttribute('aria-labelledby', activeId);
     const notes = {
-      video_audio: '选择 1 个已含音视频的合并格式，或选择 1 个视频流 + 1 个音频流由 yt-dlp 合并。',
-      audio: '仅列出 yt-dlp 实际返回的纯音频流（无视频轨）。',
-      video: '仅列出 yt-dlp 实际返回的纯视频流（无音频轨），不会自动补音频。',
+      video_audio: '当前：视频 + 音频。可选 1 个已含音视频的单文件格式，或分别选 1 条视频流 + 1 条音频流由 yt-dlp 合并。',
+      audio: '当前：仅音频。只列出 yt-dlp 实际返回的纯音频流（无视频轨），输出目录自动切到音频目录。',
+      video: '当前：仅视频。只列出 yt-dlp 实际返回的纯视频流（无音频轨），不会自动补音频。',
     };
     $('tabNote').textContent = notes[state.mediaType] || '';
     $('dirKindTag').textContent = state.mediaType === 'audio' ? '音频' : '视频';
@@ -286,6 +439,19 @@
     const fps = item.fps ? ` · ${Number(item.fps).toFixed(0)} fps` : '';
     const note = item.format_note ? ` · ${item.format_note}` : '';
     return `${quality}${fps}${note}${item.kind === 'muxed' ? ' · 已含音视频' : ''}`;
+  }
+
+  function fmtBrief(item) {
+    const bits = [];
+    if (item.ext) bits.push(`容器 ${item.ext}`);
+    if (item.vcodec && item.vcodec !== 'none') bits.push(`视频 ${item.vcodec}`);
+    if (item.acodec && item.acodec !== 'none') bits.push(`音频 ${item.acodec}`);
+    if (item.width && item.height) bits.push(`${item.width}×${item.height}`);
+    if (item.fps) bits.push(`${item.fps} fps`);
+    if (item.asr) bits.push(`采样 ${item.asr} Hz`);
+    if (item.audio_channels) bits.push(`${item.audio_channels} 声道`);
+    if (item.hdr) bits.push(`HDR ${item.hdr}`);
+    return bits.join(' · ') || '更多字段见技术细节';
   }
 
   function fmtSize(item) {
@@ -329,72 +495,73 @@
     return `<div class="fmt-detail">${text}${authLine}</div>`;
   }
 
-  function singleFormatList(kind, selectedId) {
+  // 统一的格式卡片：单文件与 split 双栏共用。
+  // groupName 必须在两栏之间独立，否则浏览器会让视频流/音频流互斥。
+  function formatCards(kind, selectedId, dataKind, groupName, idPrefix) {
     const list = (state.parse && state.parse.formats[kind]) || [];
-    if (!list.length) return '<div class="empty-note">本次解析结果中没有该类型的格式。</div>';
-    return `<div class="format-list">${list.map((item) => {
+    if (!list.length) return '<div class="empty-note">本次解析结果中没有该类型的格式，可切换到其他媒体类型。</div>';
+    return `<div class="format-list">${list.map((item, i) => {
+      const domId = `${idPrefix}-${i}`;
       const checked = item.format_id === selectedId ? 'checked' : '';
       const cls = item.format_id === selectedId ? ' selected' : '';
-      return `<label class="fmt-item${cls}">
+      return `<div class="fmt-item${cls}">
         <div class="fmt-head">
-          <input type="radio" name="fmt" data-kind="single" value="${esc(item.format_id)}" ${checked}>
-          <div class="fmt-body">
-            <div class="fmt-line">
+          <input type="radio" id="${domId}" name="${groupName}" data-kind="${dataKind}" value="${esc(item.format_id)}" ${checked}>
+          <label class="fmt-main" for="${domId}">
+            <div class="fmt-primary">
               <span class="fmt-title">${esc(fmtTitle(item))}</span>
-              <span class="fmt-id">ID ${esc(item.format_id)}</span>
-              ${fmtBadges(item)}
               ${fmtSize(item)}
             </div>
-            ${fmtDetail(item)}
-          </div>
+            <div class="fmt-badges"><span class="fmt-id">ID ${esc(item.format_id)}</span>${fmtBadges(item)}</div>
+            <div class="fmt-sub">${esc(fmtBrief(item))}</div>
+          </label>
         </div>
-      </label>`;
+        <details class="fmt-more"><summary>技术细节</summary>${fmtDetail(item)}</details>
+      </div>`;
     }).join('')}</div>`;
-  }
-
-  function splitOptions(kind, selectedId) {
-    const list = (state.parse && state.parse.formats[kind]) || [];
-    return list.map((item) => {
-      const sel = item.format_id === selectedId ? 'selected' : '';
-      const size = item.size_kind === 'unknown' ? '大小未知'
-        : `${item.size_kind === 'approx' ? '约 ' : ''}${humanSize(item.size_bytes)}${item.size_kind === 'approx' ? '（估算）' : ''}`;
-      return `<option value="${esc(item.format_id)}" ${sel}>${esc(fmtTitle(item))} · ID ${esc(item.format_id)} · ${esc(size)}${item.best ? ' · 最高可用' : ''}</option>`;
-    }).join('');
   }
 
   function renderFormats() {
     const area = $('formatArea');
     if (!state.parse) { area.innerHTML = ''; return; }
 
+    let html = '';
     if (state.mediaType !== 'video_audio') {
-      area.innerHTML = singleFormatList(state.mediaType, state.singleId);
+      html += formatCards(state.mediaType, state.singleId, 'single', 'fmt', 'fmt-s');
     } else {
-      const canMuxed = ((state.parse.counts || {}).muxed || 0) > 0;
-      const canSplit = ((state.parse.counts || {}).video || 0) > 0 && ((state.parse.counts || {}).audio || 0) > 0;
+      const c = state.parse.counts || {};
+      const canMuxed = (c.muxed || 0) > 0;
+      const canSplit = (c.video || 0) > 0 && (c.audio || 0) > 0;
       if (state.mode === 'muxed' && !canMuxed) state.mode = 'split';
       if (state.mode === 'split' && !canSplit) state.mode = 'muxed';
 
-      let html = '<div class="mode-switch">';
-      html += `<label class="check"><input type="radio" name="fmtmode" data-kind="mode" value="muxed" ${state.mode === 'muxed' ? 'checked' : ''} ${canMuxed ? '' : 'disabled'}><span>单文件（已含音视频）${canMuxed ? '' : ' · 本次无此格式'}</span></label>`;
-      html += `<label class="check"><input type="radio" name="fmtmode" data-kind="mode" value="split" ${state.mode === 'split' ? 'checked' : ''} ${canSplit ? '' : 'disabled'}><span>视频流 + 音频流合并${canSplit ? '' : ' · 本次无此组合'}</span></label>`;
+      html += '<div class="mode-switch" role="radiogroup" aria-label="格式组合方式">';
+      html += `<label class="mode-card${state.mode === 'muxed' ? ' active' : ''}${canMuxed ? '' : ' disabled'}">
+        <input type="radio" name="fmtmode" data-kind="mode" value="muxed" ${state.mode === 'muxed' ? 'checked' : ''} ${canMuxed ? '' : 'disabled'}>
+        <span class="mode-title">单文件格式</span>
+        <span class="mode-desc">已包含视频轨与音频轨，直接得到一个文件${canMuxed ? '' : ' · 本次无此格式'}</span>
+      </label>`;
+      html += `<label class="mode-card${state.mode === 'split' ? ' active' : ''}${canSplit ? '' : ' disabled'}">
+        <input type="radio" name="fmtmode" data-kind="mode" value="split" ${state.mode === 'split' ? 'checked' : ''} ${canSplit ? '' : 'disabled'}>
+        <span class="mode-title">视频流 + 音频流</span>
+        <span class="mode-desc">左右各选一项，由 yt-dlp 合并${canSplit ? '' : ' · 本次无此组合'}</span>
+      </label>`;
       html += '</div>';
 
       if (state.mode === 'muxed') {
-        html += singleFormatList('muxed', state.singleId);
+        html += '<div class="mode-caption">以下格式已自带音视频，选择一个即可。</div>';
+        html += formatCards('muxed', state.singleId, 'single', 'fmt', 'fmt-s');
       } else {
+        html += '<div class="mode-caption">左右各选一项，下方实时显示最终选择；合并容器由后端按实际编码判定。</div>';
         html += `<div class="split-grid">
-          <div class="split-col"><h4>视频流</h4>
-            <select class="input" data-kind="split-video" id="splitVideo">${splitOptions('video', state.splitVideo)}</select>
-            <span class="hint">按清晰度 / 码率排序，标注「最高可用」的是排序第一项。</span></div>
-          <div class="split-col"><h4>音频流</h4>
-            <select class="input" data-kind="split-audio" id="splitAudio">${splitOptions('audio', state.splitAudio)}</select>
-            <span class="hint">合并容器由后端按实际编码自动判定：兼容 MP4 用 MP4，否则用 MKV。</span></div>
+          <div class="split-col"><div class="split-col-head"><h4>① 视频流</h4><span class="hint">无音频轨</span></div>${formatCards('video', state.splitVideo, 'split-video', 'fmt-video', 'fmt-v')}</div>
+          <div class="split-col"><div class="split-col-head"><h4>② 音频流</h4><span class="hint">无视频轨</span></div>${formatCards('audio', state.splitAudio, 'split-audio', 'fmt-audio', 'fmt-a')}</div>
         </div>`;
-        html += `<div class="tab-note" id="splitSummary"></div>`;
+        html += '<div class="split-summary" id="splitSummary" role="status" aria-live="polite"></div>';
       }
-      area.innerHTML = html;
-      updateSplitSummary();
     }
+    area.innerHTML = html;
+    if (state.mediaType === 'video_audio' && state.mode === 'split') updateSplitSummary();
     updateSelected();
     updateGenerateState();
   }
@@ -411,8 +578,8 @@
     };
     const v = find(state.splitVideo), a = find(state.splitAudio);
     el.textContent = (v && a)
-      ? `将生成选择器 ${v.format_id}+${a.format_id}（视频 ${v.vcodec} / ${v.ext}，音频 ${a.acodec} / ${a.ext}），合并容器由后端按编码组合决定。`
-      : '请选择一组视频流与音频流。';
+      ? `最终选择：视频 ${v.format_id}（${v.vcodec || '编码未知'} / ${v.ext || '?'}）+ 音频 ${a.format_id}（${a.acodec || '编码未知'} / ${a.ext || '?'}）→ 合并容器由后端按编码组合决定。`
+      : '请在左右两栏各选一项，才能生成有效组合。';
   }
 
   function onFormatChange(e) {
@@ -426,8 +593,9 @@
       return;
     }
     if (kind === 'single') state.singleId = el.value;
-    if (kind === 'split-video') { state.splitVideo = el.value; updateSplitSummary(); }
-    if (kind === 'split-audio') { state.splitAudio = el.value; updateSplitSummary(); }
+    if (kind === 'split-video') state.splitVideo = el.value;
+    if (kind === 'split-audio') state.splitAudio = el.value;
+    if (kind === 'split-video' || kind === 'split-audio') updateSplitSummary();
     [...document.querySelectorAll('.fmt-item')].forEach((node) => {
       const input = node.querySelector('input[type=radio]');
       node.classList.toggle('selected', !!(input && input.checked));
@@ -456,12 +624,14 @@
     const raw = $('outputDir').value.trim();
     state.dirValid = false;
     state.dirPath = '';
+    $('outputDir').setAttribute('aria-invalid', 'true');
     if (!raw) { setDirStatus('请填写输出目录', 'bad'); updateGenerateState(); return; }
     setDirStatus('正在校验目录…', '');
     try {
       const r = await api('/api/check-dir', { method: 'POST', body: { path: raw } });
       state.dirValid = !!r.ok;
       state.dirPath = r.path || '';
+      $('outputDir').setAttribute('aria-invalid', r.ok ? 'false' : 'true');
       setDirStatus(r.ok ? `✓ 目录有效且可写：${r.path}` : `✗ ${r.reason}`, r.ok ? 'ok' : 'bad');
       if (r.ok && persist) {
         // 用户选择的目录持久化到 SQLite，重启后保留
@@ -485,20 +655,20 @@
       const r = await api('/api/dirs', { method: 'POST', body: { path } });
       state.modalPath = r.path;
       state.modalParent = r.parent;
-      $('modalPath').textContent = r.path;
+      $('modalPath').textContent = `当前路径：${r.path}`;
       $('modalRoots').textContent = `允许根目录：${(r.roots || []).join('  |  ')}`;
       $('btnParent').disabled = !r.parent;
       let list = (r.entries || []).length
         ? r.entries.map((x) => `<button class="modal-item" type="button" data-path="${esc(x.path)}">📁 ${esc(x.name)}</button>`).join('')
         : '<div class="empty-note">该目录下没有可选的子文件夹（隐藏目录与文件不会显示）。</div>';
-      if (r.warning) list += `<div class="empty-note" style="border-color:#fde68a;color:#92400e">${esc(r.warning)}</div>`;
+      if (r.warning) list += `<div class="empty-note" style="border-color:var(--warn-line);color:var(--warn)">${esc(r.warning)}</div>`;
       $('modalList').innerHTML = list;
     } catch (e) {
       toast(`读取目录失败：${(e.payload && e.payload.message) || e.message}`);
     }
   }
 
-  // 目录浏览弹窗服务于三个字段：主流程输出目录、侧栏音频目录、侧栏视频目录。
+  // 目录浏览弹窗服务于三个字段：主流程输出目录、设置抽屉内的音频 / 视频目录。
   function modalInputId(target) {
     return target === 'audio' ? 'audioDir' : target === 'video' ? 'videoDir' : 'outputDir';
   }
@@ -513,11 +683,11 @@
       state.modalPath = $(id).value.trim() || fallback || state.roots[0] || '';
     }
     $('modalNew').classList.add('hidden');
-    $('dirModal').classList.remove('hidden');
+    openOverlay($('dirModal'), document.activeElement);
     loadDirs(state.modalPath);
   }
 
-  function closeDirModal() { $('dirModal').classList.add('hidden'); }
+  function closeDirModal() { closeOverlay($('dirModal')); }
 
   async function createFolder() {
     const name = $('newFolderName').value.trim();
@@ -533,7 +703,7 @@
     }
   }
 
-  // ------------------------------------------------------------ 设置
+  // ------------------------------------------------------------ 设置（SQLite 持久化）
   async function saveSettings(fields, silent = false) {
     try {
       const r = await api('/api/settings', { method: 'POST', body: fields });
@@ -577,7 +747,10 @@
     if (state.parse && !state.selected.length) missing.push('选择格式');
     if (!state.dirValid) missing.push('输出目录有效');
     if (!$('filename').value.trim()) missing.push('文件名非空');
-    $('generateHint').textContent = ok ? '全部条件已满足，可生成命令。' : `需满足：${missing.join('、')}`;
+    const hint = $('generateHint');
+    hint.textContent = ok ? '✓ 条件已满足，可生成命令。' : `还需：${missing.join('、')}`;
+    hint.className = `generate-hint ${ok ? 'ok' : 'warn'}`;
+    renderSummary();
   }
 
   async function generateCommand() {
@@ -602,6 +775,12 @@
       state.command = r;
       renderCommand(r);
     } catch (e) {
+      // 失败时清掉上一次的命令，避免展示与当前选择不匹配的过期命令
+      state.command = null;
+      $('commandBox').classList.add('hidden');
+      $('btnCopyRail').classList.add('hidden');
+      $('commandPlaceholder').classList.remove('hidden');
+      setCopyLabels('复制命令');
       const p = e.payload || { message: e.message };
       $('commandError').innerHTML = `<div class="err-title">命令生成失败（${esc(p.code || 'ERROR')}）</div>` +
         `<div>${esc(p.message || '')}</div>` +
@@ -612,21 +791,35 @@
     }
   }
 
+  function setCopyLabels(text) {
+    $('btnCopy').textContent = text;
+    $('btnCopyRail').textContent = text;
+  }
+
   function renderCommand(r) {
     $('commandText').textContent = r.command;   // textContent，避免任何注入
+    const cookiesOn = $('useCookies').checked;
+    const profile = $('chromeProfile').value.trim();
     const rows = [
       ['格式选择器', `-f ${r.selector}`],
       ['输出目录', `-P ${r.output_dir}`],
       ['输出模板', `-o ${r.output_template}`],
       ['合并容器', r.merge_container ? `--merge-output-format ${r.merge_container}` : '不需要（单格式）'],
       ['预计扩展名', `.${r.expected_ext}`],
+      ['Cookie 使用状态', cookiesOn ? `已启用 · ${profile ? `chrome:${profile}` : 'chrome 默认配置'}` : '未启用'],
     ];
     let html = rows.map(([k, v]) => `<div class="row"><span class="k">${esc(k)}</span><span>${esc(v)}</span></div>`).join('');
     if (r.container_reason) html += `<div class="row"><span class="k">容器判定依据</span><span>${esc(r.container_reason)}</span></div>`;
     $('commandDetail').innerHTML = html;
     $('commandNotes').innerHTML = `<ul>${(r.notes || []).map((n) => `<li>${esc(n)}</li>`).join('')}</ul>`;
     $('commandBox').classList.remove('hidden');
-    $('btnCopy').textContent = '复制命令';
+    $('commandPlaceholder').classList.add('hidden');
+    setCopyLabels('复制命令');
+    $('btnCopyRail').classList.remove('hidden');
+    renderSummary();
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      $('commandBox').scrollIntoView({ block: 'nearest' });
+    }
   }
 
   async function copyCommand() {
@@ -644,17 +837,67 @@
       try { document.execCommand('copy'); } catch (_) { /* 忽略 */ }
       document.body.removeChild(ta);
     }
-    $('btnCopy').textContent = '命令已复制';
+    setCopyLabels('命令已复制');
     toast('命令已复制');
-    setTimeout(() => { $('btnCopy').textContent = '复制命令'; }, 2200);
+    setTimeout(() => setCopyLabels('复制命令'), 2200);
   }
 
+  // ------------------------------------------------------------ 状态摘要与 Cookie 说明
   function updateCookieState() {
     const on = $('useCookies').checked;
     const profile = $('chromeProfile').value.trim();
     $('cookieState').textContent = on
       ? `当前：解析与生成的命令都会带上 --cookies-from-browser ${profile ? `chrome:${profile}` : 'chrome'}。Cookie 仅由本机 yt-dlp 读取，应用不接触其内容。`
-      : '当前：未启用 Chrome Cookie。若视频需要登录/会员，可在上方勾选后重新解析。';
+      : '当前：未启用 Chrome Cookie。若视频需要登录/会员，可在「高级选项」勾选后重新解析。';
+    renderSummary();
+  }
+
+  function renderSummary() {
+    if (!$('sumMedia')) return;
+    const ready = !!state.parse;
+    $('sumMedia').textContent = ready ? mediaLabel(state.mediaType) : '—';
+
+    let fmt = '—';
+    if (ready) {
+      if (!state.selected.length) fmt = '未选择';
+      else if (state.mediaType === 'video_audio' && state.mode === 'split') {
+        fmt = `视频 ${state.splitVideo} + 音频 ${state.splitAudio}`;
+      } else fmt = `单文件 · ID ${state.singleId || state.selected[0]}`;
+    }
+    $('sumFormat').textContent = fmt;
+
+    const dirRaw = state.dirPath || $('outputDir').value.trim();
+    $('sumDir').textContent = dirRaw ? shortPath(dirRaw) : '—';
+    $('sumDir').title = dirRaw || '';
+    $('sumDir').classList.toggle('is-bad', ready && !state.dirValid);
+
+    const name = $('filename').value.trim();
+    $('sumName').textContent = name || '—';
+    $('sumName').title = name || '';
+
+    const cookiesOn = $('useCookies').checked;
+    const profile = $('chromeProfile').value.trim();
+    $('sumCookie').textContent = cookiesOn
+      ? (profile ? `已启用 · ${profile}` : '已启用 · Chrome 默认')
+      : '未启用';
+
+    const container = $('sumContainer');
+    if (state.command) {
+      container.textContent = state.command.merge_container
+        ? `${String(state.command.merge_container).toUpperCase()} · ${state.command.auto_container ? '按编码自动判定' : '手动指定'}`
+        : '单格式（无需合并）';
+      container.title = state.command.container_reason || '';
+    } else {
+      container.textContent = '生成后判定';
+      container.title = '合并容器由后端按实际编码判定，生成命令后回填。';
+    }
+
+    $('railCompact').textContent = ready
+      ? `${mediaLabel(state.mediaType)} · ${fmt} · ${dirRaw ? shortPath(dirRaw) : '目录未定'}`
+      : '尚未解析';
+    $('railCompact').title = ready
+      ? `${mediaLabel(state.mediaType)} · ${fmt} · ${dirRaw || '目录未定'}`
+      : '尚未解析';
   }
 
   // ------------------------------------------------------------ 事件
@@ -673,6 +916,7 @@
       saveSettings({ chrome_profile: $('chromeProfile').value.trim() }, true);
     });
 
+    // 一级媒体类型：点击 + 键盘方向键 / Home / End（roving tabindex）
     $('mediaTabs').addEventListener('click', (e) => {
       const tab = e.target.closest('.tab');
       if (!tab || tab.disabled) return;
@@ -683,12 +927,22 @@
       renderFormats();
       syncOutputDir();
     });
+    $('mediaTabs').addEventListener('keydown', (e) => {
+      const tabs = [...document.querySelectorAll('#mediaTabs .tab')].filter((t) => !t.disabled);
+      if (!tabs.length) return;
+      const cur = tabs.indexOf(document.activeElement);
+      let next = -1;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (cur + 1) % tabs.length;
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (cur - 1 + tabs.length) % tabs.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = tabs.length - 1;
+      else return;
+      e.preventDefault();
+      tabs[next].focus();
+      tabs[next].click();
+    });
 
     $('formatArea').addEventListener('change', onFormatChange);
-    $('formatArea').addEventListener('click', (e) => {
-      // label 内的 radio 点击后由 change 事件处理 selected 样式
-      if (e.target.matches('input[type=radio]')) return;
-    });
 
     document.querySelectorAll('[data-action]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
@@ -715,6 +969,15 @@
       if (state.parse) applyDefaultFilename(state.parse.suggested_names);
     });
 
+    // 设置抽屉
+    $('btnSettings').addEventListener('click', openDrawer);
+    $('btnCloseSettings').addEventListener('click', closeDrawer);
+    $('settingsBackdrop').addEventListener('click', closeDrawer);
+    $('railToggle').addEventListener('click', () => {
+      setRailExpanded(!$('summaryRail').classList.contains('expanded'));
+    });
+
+    // 目录浏览（三个入口共用同一个弹窗，按 modalTarget 回填）
     $('btnBrowse').addEventListener('click', () => openDirModal('output'));
     document.querySelectorAll('[data-browse]').forEach((btn) => {
       btn.addEventListener('click', () => openDirModal(btn.dataset.browse));
@@ -739,7 +1002,7 @@
       if (target === 'output') {
         checkDir(true);
       } else {
-        // 侧栏目录只读，值来自服务端目录浏览；由「保存设置」统一持久化
+        // 设置抽屉内目录只读，值来自服务端目录浏览；由「保存设置」统一持久化
         toast('已选择文件夹，点「保存设置」后重启仍保留');
       }
     });
@@ -747,6 +1010,7 @@
 
     $('btnGenerate').addEventListener('click', generateCommand);
     $('btnCopy').addEventListener('click', copyCommand);
+    $('btnCopyRail').addEventListener('click', copyCommand);
     $('btnSaveSettings').addEventListener('click', saveAllSettings);
     $('btnRefreshTools').addEventListener('click', async () => {
       try {
@@ -756,8 +1020,27 @@
         toast('已重新检查本机工具');
       } catch (e) { toast(`检查失败：${e.message}`); }
     });
+
+    // 覆盖层：Escape 关闭最上层、Tab 焦点循环
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') closeDirModal();
+      const overlay = activeOverlay();
+      if (!overlay) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (overlay === $('dirModal')) closeDirModal(); else closeDrawer();
+        return;
+      }
+      if (e.key === 'Tab') {
+        const list = focusables(overlay);
+        if (!list.length) return;
+        const first = list[0], last = list[list.length - 1];
+        const inside = overlay.contains(document.activeElement);
+        if (e.shiftKey && (!inside || document.activeElement === first)) {
+          e.preventDefault(); last.focus();
+        } else if (!e.shiftKey && (!inside || document.activeElement === last)) {
+          e.preventDefault(); first.focus();
+        }
+      }
     });
   }
 
