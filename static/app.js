@@ -14,10 +14,12 @@
     singleId: '', splitVideo: '', splitAudio: '', selected: [],
     dirKind: 'video', dirValid: false, dirPath: '',
     modalPath: '', modalParent: null, modalTarget: 'output', command: null,
+    commandSignature: '',
   };
 
   let toastTimer = null;
   let dirTimer = null;
+  let filterTimer = null;
   const overlayStack = [];
 
   // ------------------------------------------------------------ 基础工具
@@ -74,7 +76,7 @@
   }
 
   function shortPath(p) {
-    if (!p) return '—';
+    if (!p) return '未设置';
     const parts = String(p).split('/').filter(Boolean);
     return parts.length > 2 ? `…/${parts.slice(-2).join('/')}` : String(p);
   }
@@ -115,15 +117,14 @@
       if (ok && name === 'yt-dlp' && t.version_ok === false) detail = '版本偏旧';
       const cls = ok ? (t.version_ok === false ? 'chip warn' : 'chip ok') : 'chip bad';
       const tip = esc(t.warning || t.error || '');
-      return `<span class="${cls}" title="${tip}"><i class="chip-dot" aria-hidden="true"></i>` +
-        `<b>${esc(label)}</b><small>${esc(detail)}</small></span>`;
+      return `<span class="${cls}" title="${tip}"><b>${esc(label)}</b><small>${esc(detail)}</small></span>`;
     }).join('');
   }
 
   function renderToolsError(msg) {
     const el = $('toolStatus');
     el.className = 'tool-chips';
-    el.innerHTML = `<span class="chip bad"><i class="chip-dot" aria-hidden="true"></i><b>${esc(msg)}</b></span>`;
+    el.innerHTML = `<span class="chip bad"><b>${esc(msg)}</b></span>`;
   }
 
   // 侧栏目录只读：填入路径同时把完整路径放进 title，避免长路径被输入框裁掉后看不到
@@ -210,6 +211,7 @@
 
     state.parse = null;
     state.command = null;
+    state.commandSignature = '';
     state.selected = [];
     $('videoSummaryCard').classList.add('hidden');
     $('resultCard').classList.add('hidden');
@@ -221,6 +223,7 @@
     $('btnRetry').classList.add('hidden');
     $('commandBox').classList.add('hidden');
     $('commandError').classList.add('hidden');
+    $('commandStale').classList.add('hidden');
     $('commandPlaceholder').classList.remove('hidden');
     $('btnCopyRail').classList.add('hidden');
     $('btnParse').disabled = true;
@@ -286,11 +289,12 @@
     $('summaryTitle').textContent = v.title || '未知标题';
     $('playlistTag').textContent = v.is_playlist ? '已强制单视频' : '单视频';
 
-    let chips = `<span class="sum-chip">来源 ${esc(src)}${domain ? ` · ${esc(domain)}` : ''}</span>` +
-      `<span class="sum-chip">时长 ${esc(durationText(v.duration))}</span>` +
+    let chips = `<span class="sum-chip">来源 ${esc(src)}</span>`;
+    if (domain) chips += `<span class="sum-chip">域名 ${esc(domain)}</span>`;
+    chips += `<span class="sum-chip">时长 ${esc(durationText(v.duration))}</span>` +
       `<span class="sum-chip">上传者 ${esc(v.uploader || '未知')}</span>`;
     chips += v.is_playlist
-      ? '<span class="sum-chip warn">播放列表 · 已强制单视频</span>'
+      ? '<span class="sum-chip warn">播放列表，已强制单视频</span>'
       : '<span class="sum-chip ok">单视频</span>';
     if (auth.required) chips += '<span class="sum-chip warn">需要登录 / 可能需要会员</span>';
     $('summaryChips').innerHTML = chips;
@@ -304,7 +308,7 @@
     if (!((c.audio || 0) > 0)) unavailable.push('仅音频');
     if (!((c.video || 0) > 0)) unavailable.push('仅视频');
     const el = $('formatAvailability');
-    el.textContent = `本次解析可用：${parts.join(' · ')}。` +
+    el.textContent = `本次解析可用：${parts.join('，')}。排序与筛选只影响显示，不改变默认选择和命令。` +
       (unavailable.length ? `以下类型本次不可用（已禁用）：${unavailable.join('、')}。` : '');
     el.className = `format-availability${unavailable.length ? ' has-warn' : ''}`;
   }
@@ -312,7 +316,7 @@
   function renderParseResult(d) {
     const v = d.video || {};
     const items = [
-      ['来源网站', `${v.source || '未知'}${v.domain ? ` · ${v.domain}` : ''}`],
+      ['来源网站', `${v.source || '未知'}${v.domain ? `（${v.domain}）` : ''}`],
       ['视频标题', v.title || '未知', true],
       ['上传者', v.uploader || '未知'],
       ['视频 ID', v.video_id || '未知'],
@@ -360,6 +364,7 @@
       : '默认文件名来自清理后的视频标题，可自由编辑。';
 
     state.command = null;
+    state.commandSignature = '';
     $('layout').classList.add('has-result');
     $('videoSummaryCard').classList.remove('hidden');
     $('resultCard').classList.remove('hidden');
@@ -367,6 +372,7 @@
     $('commandCard').classList.remove('hidden');
     $('commandBox').classList.add('hidden');
     $('commandError').classList.add('hidden');
+    $('commandStale').classList.add('hidden');
     $('commandPlaceholder').classList.remove('hidden');
     $('btnCopyRail').classList.add('hidden');
 
@@ -432,13 +438,13 @@
   function fmtTitle(item) {
     if (item.kind === 'audio') {
       const br = item.abr || item.tbr || item.vbr;
-      return `音频 ${br ? `${Math.round(br)} kbps` : '码率未知'} · ${item.ext || '未知容器'}`;
+      return `音频 ${br ? `${Math.round(br)} kbps` : '码率未知'}，${item.ext || '未知容器'}`;
     }
     const quality = item.height ? `${item.height}p`
       : (item.width && item.height ? `${item.width}×${item.height}` : '分辨率未知');
-    const fps = item.fps ? ` · ${Number(item.fps).toFixed(0)} fps` : '';
-    const note = item.format_note ? ` · ${item.format_note}` : '';
-    return `${quality}${fps}${note}${item.kind === 'muxed' ? ' · 已含音视频' : ''}`;
+    const fps = item.fps ? `，${Number(item.fps).toFixed(0)} fps` : '';
+    const note = item.format_note ? `，${item.format_note}` : '';
+    return `${quality}${fps}${note}${item.kind === 'muxed' ? '，已含音视频' : ''}`;
   }
 
   function fmtBrief(item) {
@@ -451,7 +457,7 @@
     if (item.asr) bits.push(`采样 ${item.asr} Hz`);
     if (item.audio_channels) bits.push(`${item.audio_channels} 声道`);
     if (item.hdr) bits.push(`HDR ${item.hdr}`);
-    return bits.join(' · ') || '更多字段见技术细节';
+    return bits.join('，') || '更多字段见技术细节';
   }
 
   function fmtSize(item) {
@@ -491,16 +497,57 @@
       .map(([k, v]) => `<span><b>${esc(k)}：</b>${esc(v)}</span>`)
       .join('');
     const authLine = item.needs_auth
-      ? `<div style="color:var(--warn);margin-top:4px">${esc(item.auth_note || '')}</div>` : '';
+      ? `<div class="fmt-auth-note">${esc(item.auth_note || '')}</div>` : '';
     return `<div class="fmt-detail">${text}${authLine}</div>`;
   }
 
-  // 统一的格式卡片：单文件与 split 双栏共用。
+  // 筛选匹配用的文本，只取 yt-dlp 实际返回的字段，不引入任何推断值。
+  function formatSearchText(x) {
+    return [
+      x.format_id, x.ext, x.vcodec, x.acodec, x.format_note, x.hdr, x.protocol,
+      x.width && x.height ? `${x.width}x${x.height}` : '',
+      x.width && x.height ? `${x.width}×${x.height}` : '',
+    ].filter(Boolean).join(' ').toLowerCase();
+  }
+
+  // 排序 / 筛选只作用于渲染副本：不改 state.parse、不改默认选择、不改命令请求体。
+  function visibleFormats(kind, selectedId) {
+    const list = (state.parse && state.parse.formats[kind]) || [];
+    const sortEl = $('formatSort');
+    const filterEl = $('formatFilter');
+    const sort = sortEl ? sortEl.value : 'default';
+    const q = filterEl ? filterEl.value.trim().toLowerCase() : '';
+    const byId = (a, b) => String(a.format_id).localeCompare(String(b.format_id), undefined, { numeric: true });
+    const out = list.slice();
+    if (sort === 'quality') {
+      const score = (x) => Number(x.height || 0) * 1000 + Number(x.tbr || x.abr || x.vbr || 0);
+      out.sort((a, b) => score(b) - score(a) || byId(a, b));
+    } else if (sort === 'id') {
+      out.sort(byId);
+    }
+    if (!q) return out;
+    const kept = out.filter((x) => formatSearchText(x).includes(q));
+    // 当前选中项始终保留，避免筛选后看不到「已经选了哪个」
+    if (selectedId && !kept.some((x) => x.format_id === selectedId)) {
+      const sel = out.find((x) => x.format_id === selectedId);
+      if (sel) kept.unshift(sel);
+    }
+    return kept;
+  }
+
+  // 统一的格式行：单文件与 split 双栏共用。
   // groupName 必须在两栏之间独立，否则浏览器会让视频流/音频流互斥。
   function formatCards(kind, selectedId, dataKind, groupName, idPrefix) {
-    const list = (state.parse && state.parse.formats[kind]) || [];
-    if (!list.length) return '<div class="empty-note">本次解析结果中没有该类型的格式，可切换到其他媒体类型。</div>';
-    return `<div class="format-list">${list.map((item, i) => {
+    const all = (state.parse && state.parse.formats[kind]) || [];
+    const list = visibleFormats(kind, selectedId);
+    if (!all.length) return '<div class="empty-note">本次解析结果中没有该类型的格式，可切换到其他媒体类型。</div>';
+    if (!list.length) return '<div class="empty-note">没有匹配的格式，可清除筛选或换个关键词。</div>';
+    const q = ($('formatFilter') && $('formatFilter').value.trim().toLowerCase()) || '';
+    const matched = q ? all.filter((x) => formatSearchText(x).includes(q)).length : all.length;
+    const notice = (q && matched === 0)
+      ? '<div class="empty-note">没有匹配的格式，下面仅保留当前选中项。可清除筛选或换个关键词。</div>'
+      : '';
+    return notice + `<div class="format-list">${list.map((item, i) => {
       const domId = `${idPrefix}-${i}`;
       const checked = item.format_id === selectedId ? 'checked' : '';
       const cls = item.format_id === selectedId ? ' selected' : '';
@@ -521,6 +568,12 @@
     }).join('')}</div>`;
   }
 
+  function syncFilterButton() {
+    const btn = $('btnClearFilter');
+    const input = $('formatFilter');
+    if (btn && input) btn.classList.toggle('hidden', !input.value.trim());
+  }
+
   function renderFormats() {
     const area = $('formatArea');
     if (!state.parse) { area.innerHTML = ''; return; }
@@ -538,13 +591,11 @@
       html += '<div class="mode-switch" role="radiogroup" aria-label="格式组合方式">';
       html += `<label class="mode-card${state.mode === 'muxed' ? ' active' : ''}${canMuxed ? '' : ' disabled'}">
         <input type="radio" name="fmtmode" data-kind="mode" value="muxed" ${state.mode === 'muxed' ? 'checked' : ''} ${canMuxed ? '' : 'disabled'}>
-        <span class="mode-title">单文件格式</span>
-        <span class="mode-desc">已包含视频轨与音频轨，直接得到一个文件${canMuxed ? '' : ' · 本次无此格式'}</span>
+        <span class="mode-stack"><span class="mode-title">单文件格式</span><span class="mode-desc">已包含视频轨与音频轨，直接得到一个文件${canMuxed ? '' : '，本次无此格式'}</span></span>
       </label>`;
       html += `<label class="mode-card${state.mode === 'split' ? ' active' : ''}${canSplit ? '' : ' disabled'}">
         <input type="radio" name="fmtmode" data-kind="mode" value="split" ${state.mode === 'split' ? 'checked' : ''} ${canSplit ? '' : 'disabled'}>
-        <span class="mode-title">视频流 + 音频流</span>
-        <span class="mode-desc">左右各选一项，由 yt-dlp 合并${canSplit ? '' : ' · 本次无此组合'}</span>
+        <span class="mode-stack"><span class="mode-title">视频流 + 音频流</span><span class="mode-desc">左右各选一项，由 yt-dlp 合并${canSplit ? '' : '，本次无此组合'}</span></span>
       </label>`;
       html += '</div>';
 
@@ -554,14 +605,15 @@
       } else {
         html += '<div class="mode-caption">左右各选一项，下方实时显示最终选择；合并容器由后端按实际编码判定。</div>';
         html += `<div class="split-grid">
-          <div class="split-col"><div class="split-col-head"><h4>① 视频流</h4><span class="hint">无音频轨</span></div>${formatCards('video', state.splitVideo, 'split-video', 'fmt-video', 'fmt-v')}</div>
-          <div class="split-col"><div class="split-col-head"><h4>② 音频流</h4><span class="hint">无视频轨</span></div>${formatCards('audio', state.splitAudio, 'split-audio', 'fmt-audio', 'fmt-a')}</div>
+          <div class="split-col"><div class="split-col-head"><h4>视频流</h4><span class="hint">第 1 项，无音频轨</span></div>${formatCards('video', state.splitVideo, 'split-video', 'fmt-video', 'fmt-v')}</div>
+          <div class="split-col"><div class="split-col-head"><h4>音频流</h4><span class="hint">第 2 项，无视频轨</span></div>${formatCards('audio', state.splitAudio, 'split-audio', 'fmt-audio', 'fmt-a')}</div>
         </div>`;
         html += '<div class="split-summary" id="splitSummary" role="status" aria-live="polite"></div>';
       }
     }
     area.innerHTML = html;
     if (state.mediaType === 'video_audio' && state.mode === 'split') updateSplitSummary();
+    syncFilterButton();
     updateSelected();
     updateGenerateState();
   }
@@ -578,7 +630,7 @@
     };
     const v = find(state.splitVideo), a = find(state.splitAudio);
     el.textContent = (v && a)
-      ? `最终选择：视频 ${v.format_id}（${v.vcodec || '编码未知'} / ${v.ext || '?'}）+ 音频 ${a.format_id}（${a.acodec || '编码未知'} / ${a.ext || '?'}）→ 合并容器由后端按编码组合决定。`
+      ? `最终选择：视频 ${v.format_id}（${v.vcodec || '编码未知'} / ${v.ext || '?'}），音频 ${a.format_id}（${a.acodec || '编码未知'} / ${a.ext || '?'}）。合并容器由后端按编码组合决定。`
       : '请在左右两栏各选一项，才能生成有效组合。';
   }
 
@@ -656,12 +708,12 @@
       state.modalPath = r.path;
       state.modalParent = r.parent;
       $('modalPath').textContent = `当前路径：${r.path}`;
-      $('modalRoots').textContent = `允许根目录：${(r.roots || []).join('  |  ')}`;
+      $('modalRoots').textContent = `允许根目录：${(r.roots || []).join('、')}`;
       $('btnParent').disabled = !r.parent;
       let list = (r.entries || []).length
-        ? r.entries.map((x) => `<button class="modal-item" type="button" data-path="${esc(x.path)}">📁 ${esc(x.name)}</button>`).join('')
+        ? r.entries.map((x) => `<button class="modal-item" type="button" data-path="${esc(x.path)}"><span class="modal-item-name">${esc(x.name)}</span><span class="modal-item-slash" aria-hidden="true">/</span></button>`).join('')
         : '<div class="empty-note">该目录下没有可选的子文件夹（隐藏目录与文件不会显示）。</div>';
-      if (r.warning) list += `<div class="empty-note" style="border-color:var(--warn-line);color:var(--warn)">${esc(r.warning)}</div>`;
+      if (r.warning) list += `<div class="empty-note warn-note">${esc(r.warning)}</div>`;
       $('modalList').innerHTML = list;
     } catch (e) {
       toast(`读取目录失败：${(e.payload && e.payload.message) || e.message}`);
@@ -739,6 +791,33 @@
       $('filename').value.trim() && $('outputDir').value.trim());
   }
 
+  // 生成命令时记录一次「选择签名」；之后任何输入变更都会让已展示的命令被标为过期。
+  function currentSignature() {
+    return [
+      state.parse ? state.parse.parse_id : '', state.mediaType, state.mode,
+      state.selected.join('+'), state.dirPath, $('filename').value.trim(),
+      $('extPolicy').value, $('conflictGuard').checked ? '1' : '0',
+      $('useCookies').checked ? '1' : '0', $('chromeProfile').value.trim(),
+    ].join('|');
+  }
+
+  function syncCommandFreshness() {
+    const el = $('commandStale');
+    if (!el) return;
+    const stale = !!(state.command && state.commandSignature &&
+      state.commandSignature !== currentSignature());
+    el.classList.toggle('hidden', !stale);
+    $('commandBox').classList.toggle('is-stale', stale);
+    $('btnCopy').disabled = stale;
+    $('btnCopyRail').disabled = stale;
+    if (stale) {
+      el.textContent = '选择已变更，下面的命令对应上一次的选择。请重新生成命令后再复制。';
+      setCopyLabels('需重新生成');
+    } else if (state.command) {
+      setCopyLabels('复制命令');
+    }
+  }
+
   function updateGenerateState() {
     const ok = canGenerate();
     $('btnGenerate').disabled = !ok;
@@ -751,6 +830,7 @@
     hint.textContent = ok ? '✓ 条件已满足，可生成命令。' : `还需：${missing.join('、')}`;
     hint.className = `generate-hint ${ok ? 'ok' : 'warn'}`;
     renderSummary();
+    syncCommandFreshness();
   }
 
   async function generateCommand() {
@@ -773,10 +853,12 @@
         },
       });
       state.command = r;
+      state.commandSignature = currentSignature();
       renderCommand(r);
     } catch (e) {
       // 失败时清掉上一次的命令，避免展示与当前选择不匹配的过期命令
       state.command = null;
+      state.commandSignature = '';
       $('commandBox').classList.add('hidden');
       $('btnCopyRail').classList.add('hidden');
       $('commandPlaceholder').classList.remove('hidden');
@@ -806,7 +888,7 @@
       ['输出模板', `-o ${r.output_template}`],
       ['合并容器', r.merge_container ? `--merge-output-format ${r.merge_container}` : '不需要（单格式）'],
       ['预计扩展名', `.${r.expected_ext}`],
-      ['Cookie 使用状态', cookiesOn ? `已启用 · ${profile ? `chrome:${profile}` : 'chrome 默认配置'}` : '未启用'],
+      ['Cookie 使用状态', cookiesOn ? `已启用，${profile ? `chrome:${profile}` : 'chrome 默认配置'}` : '未启用'],
     ];
     let html = rows.map(([k, v]) => `<div class="row"><span class="k">${esc(k)}</span><span>${esc(v)}</span></div>`).join('');
     if (r.container_reason) html += `<div class="row"><span class="k">容器判定依据</span><span>${esc(r.container_reason)}</span></div>`;
@@ -849,42 +931,43 @@
     $('cookieState').textContent = on
       ? `当前：解析与生成的命令都会带上 --cookies-from-browser ${profile ? `chrome:${profile}` : 'chrome'}。Cookie 仅由本机 yt-dlp 读取，应用不接触其内容。`
       : '当前：未启用 Chrome Cookie。若视频需要登录/会员，可在「高级选项」勾选后重新解析。';
-    renderSummary();
+    // 走统一的生成状态入口，让 Cookie / profile 变更也参与命令过期判定
+    updateGenerateState();
   }
 
   function renderSummary() {
     if (!$('sumMedia')) return;
     const ready = !!state.parse;
-    $('sumMedia').textContent = ready ? mediaLabel(state.mediaType) : '—';
+    $('sumMedia').textContent = ready ? mediaLabel(state.mediaType) : '未设置';
 
-    let fmt = '—';
+    let fmt = '未设置';
     if (ready) {
       if (!state.selected.length) fmt = '未选择';
       else if (state.mediaType === 'video_audio' && state.mode === 'split') {
         fmt = `视频 ${state.splitVideo} + 音频 ${state.splitAudio}`;
-      } else fmt = `单文件 · ID ${state.singleId || state.selected[0]}`;
+      } else fmt = `单文件，ID ${state.singleId || state.selected[0]}`;
     }
     $('sumFormat').textContent = fmt;
 
     const dirRaw = state.dirPath || $('outputDir').value.trim();
-    $('sumDir').textContent = dirRaw ? shortPath(dirRaw) : '—';
+    $('sumDir').textContent = dirRaw ? shortPath(dirRaw) : '未设置';
     $('sumDir').title = dirRaw || '';
     $('sumDir').classList.toggle('is-bad', ready && !state.dirValid);
 
     const name = $('filename').value.trim();
-    $('sumName').textContent = name || '—';
+    $('sumName').textContent = name || '未设置';
     $('sumName').title = name || '';
 
     const cookiesOn = $('useCookies').checked;
     const profile = $('chromeProfile').value.trim();
     $('sumCookie').textContent = cookiesOn
-      ? (profile ? `已启用 · ${profile}` : '已启用 · Chrome 默认')
+      ? (profile ? `已启用，${profile}` : '已启用，Chrome 默认')
       : '未启用';
 
     const container = $('sumContainer');
     if (state.command) {
       container.textContent = state.command.merge_container
-        ? `${String(state.command.merge_container).toUpperCase()} · ${state.command.auto_container ? '按编码自动判定' : '手动指定'}`
+        ? `${String(state.command.merge_container).toUpperCase()}，${state.command.auto_container ? '按编码自动判定' : '手动指定'}`
         : '单格式（无需合并）';
       container.title = state.command.container_reason || '';
     } else {
@@ -893,10 +976,10 @@
     }
 
     $('railCompact').textContent = ready
-      ? `${mediaLabel(state.mediaType)} · ${fmt} · ${dirRaw ? shortPath(dirRaw) : '目录未定'}`
+      ? `${mediaLabel(state.mediaType)}，${fmt}，${dirRaw ? shortPath(dirRaw) : '目录未定'}`
       : '尚未解析';
     $('railCompact').title = ready
-      ? `${mediaLabel(state.mediaType)} · ${fmt} · ${dirRaw || '目录未定'}`
+      ? `${mediaLabel(state.mediaType)}，${fmt}，${dirRaw || '目录未定'}`
       : '尚未解析';
   }
 
@@ -943,6 +1026,20 @@
     });
 
     $('formatArea').addEventListener('change', onFormatChange);
+
+    // 排序 / 筛选：只重排渲染副本，不触碰 state.parse 与接口
+    $('formatSort').addEventListener('change', () => renderFormats());
+    $('formatFilter').addEventListener('input', () => {
+      syncFilterButton();
+      clearTimeout(filterTimer);
+      filterTimer = setTimeout(() => renderFormats(), 150);
+    });
+    $('btnClearFilter').addEventListener('click', () => {
+      $('formatFilter').value = '';
+      syncFilterButton();
+      renderFormats();
+      $('formatFilter').focus();
+    });
 
     document.querySelectorAll('[data-action]').forEach((btn) => {
       btn.addEventListener('click', (e) => {

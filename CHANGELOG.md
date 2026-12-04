@@ -1,5 +1,36 @@
 # 变更记录
 
+## v1.2.0 — 2026-12-04
+
+按 Hallmark 的 app-screen 规则重做界面系统与交互。**只改前端三文件与文档**；后端 Python、8 个接口、SQLite、安全策略、命令生成逻辑零改动。按用户要求，本轮验证全程不使用截图与图像分析。
+
+### 界面系统
+
+- 建立完整 `:root` token 层：颜色全部用 OKLCH 且只在 token 块声明（消除 34 处 CSS 颜色字面量）、4px 间距尺度、半径、字体、动效时长与 z 层级；所有 `padding` / `margin` / `gap` 走 `--space-*`，消除 121 处 off-scale 间距。
+- 删除 eyebrow、追踪大写标签、模板化中点串、emoji 文件夹图标与装饰状态圆点；补 `meta description`、真实 `<h2>` 摘要标题、`text-wrap: balance`、`::selection` / `caret-color` / `scrollbar-color`、`overflow-x: clip`。
+- 卡片只保留一层边界：卡片内的格式行、规格行、组合方式、split 双栏、命令区改为发丝线 + 浅底，不再「卡片套卡片」；移除玻璃拟态 `backdrop-filter` 与宽模糊阴影。
+- 主色换为项目自混的 OKLCH 靛蓝（不再用框架默认色板）；输入框焦点改 `outline`（边框宽度恒定），全场 `:focus-visible` 瞬时可见；复制按钮降为描边，全页只剩一种实心主按钮。
+- 占位符「—」改为「未设置」，中点分隔改为逗号或独立 chip / 列；CSS 首行写入 Hallmark stamp 与 pre-emit critique。
+
+### 交互
+
+- 新增格式排序（yt-dlp 原始顺序 / 清晰度码率降序 / 格式 ID）与关键词筛选（ID、容器、编码、分辨率、HDR、协议），只重排渲染副本：不改 `state.parse`、不改默认选择、不改 `/api/command` 请求体。筛选时始终保留当前选中项；无匹配时明确提示「仅保留当前选中项」。
+- 新增命令过期判定：生成命令时记录「选择签名」（解析 ID、媒体类型、格式、目录、文件名、容器策略、防覆盖、Cookie 开关与 profile），之后任何相关输入变更都会把已展示命令标为过期、禁用复制并提示重新生成，避免复制与当前选择不匹配的旧命令。签名不含排序 / 筛选，单纯改视图不会误判；命令生成失败时同样清空过期命令。
+- 摘要栏标题改为 `<h2>`，窄屏底部条用 `::before` 保留「当前选择」文案，键盘 roving tabindex、Escape、焦点陷阱与 `inert` 行为不变。
+
+### 验证
+
+- Hallmark `sloplint --scope app` 静态检查：**0 FAIL / 0 REFLEX / 0 WARN**（基线为 8 类 Floor 命中、121 处间距、34 处颜色字面量）。跳过 `--render`、主题抽签看图和视觉评审，因为用户禁用视觉能力。
+- 36 项 unittest 全过；`node --check`、`compileall` 通过。
+- DOM 契约：旧版 96 个 id 全部保留（新增 5 个），JS 引用的 83 个 id 全部可解析，8 个接口路径、`data-*` 钩子、`data-media` 取值不变；命令仍由 `/api/command` 响应经 `textContent` 写入。
+- 无头 Chrome `--dump-dom` 纯文本冒烟 **22/22**：解析、排序、筛选、空态、生成命令、过期判定、复制禁用与恢复全链路。
+- 接口回归（8766）：bootstrap / tools / static / CSRF 403 / 伪造 Host 403 / check-dir / dirs / command 错误摘要均符合预期，错误文本不含凭据或敏感字段。
+
+### 版本说明
+
+- 静态资源版本 `?v=1.2.0`（HTML 两处同步 bump）。后端 `__version__` 与 bootstrap `app_version` 仍为 1.0.3：后端未改，沿用 v1.1.0 起「前端静态版本独立于应用版本」的策略。以后改前端仍需同步 bump 两处 `?v=`。
+- `.gitignore` 增加 `.hallmark/`，避免本地设计记录与截图（可能含本机路径）入库。
+
 ## v1.0.3 — 2026-12-02
 
 按用户反馈精简侧栏、把输出目录改成只能通过文件夹选择。

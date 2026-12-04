@@ -5,9 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <meta name="color-scheme" content="light">
+  <meta name="description" content="在本机用 yt-dlp 解析视频实际可用格式，生成一条可复制到 macOS zsh 的下载命令；不下载、不上传、不接触 Cookie 内容。">
   <title>yt-dlp Dashboard · 本机媒体命令工作台</title>
   <!-- 静态资源带版本号：改动前端时同步 bump，避免浏览器启发式强缓存复用旧副本 -->
-  <link rel="stylesheet" href="/static/styles.css?v=1.1.0">
+  <link rel="stylesheet" href="/static/styles.css?v=1.2.0">
 </head>
 <body>
 <div class="app">
@@ -16,7 +17,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-mark" aria-hidden="true">
-        <svg viewBox="0 0 32 32" width="28" height="28"><rect x="2" y="6" width="28" height="20" rx="5" fill="currentColor"/><path d="M13 12.5v7l6-3.5-6-3.5z" fill="#fff"/></svg>
+        <svg viewBox="0 0 32 32" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="6" width="26" height="20" rx="5"/><path d="M13 12.5v7l6-3.5-6-3.5z" fill="currentColor" stroke="none"/></svg>
       </div>
       <div class="brand-text">
         <h1>yt-dlp Dashboard</h1>
@@ -24,10 +25,10 @@
       </div>
     </div>
     <div class="topbar-right">
-      <span class="badge badge-local" title="服务仅监听回环地址，不对外提供访问">仅本机 · 127.0.0.1</span>
+      <span class="badge badge-local" title="服务仅监听回环地址，不对外提供访问">仅本机 127.0.0.1</span>
       <div class="tool-chips" id="toolStatus" role="status" aria-live="polite" aria-label="本机运行环境检查">正在检查本机工具…</div>
-      <button class="btn btn-ghost btn-sm" id="btnRefreshTools" type="button" aria-label="重新检查 yt-dlp、FFmpeg、FFprobe">重新检查</button>
-      <button class="btn btn-ghost btn-sm" id="btnSettings" type="button" aria-haspopup="dialog" aria-controls="settingsDrawer" aria-label="打开本机设置">设置</button>
+      <button class="btn btn-quiet btn-sm" id="btnRefreshTools" type="button" aria-label="重新检查 yt-dlp、FFmpeg、FFprobe">重新检查</button>
+      <button class="btn btn-quiet btn-sm" id="btnSettings" type="button" aria-haspopup="dialog" aria-controls="settingsDrawer" aria-label="打开本机设置">设置</button>
     </div>
   </header>
 
@@ -35,11 +36,10 @@
     <!-- ============ 主工作区 ============ -->
     <main class="workspace">
 
-      <!-- 首屏 Hero：只突出网址与解析 -->
+      <!-- 首屏：只突出网址与解析 -->
       <section class="hero" id="parseCard" aria-labelledby="heroTitle">
-        <p class="hero-eyebrow">本机解析 · 只生成命令</p>
-        <h2 class="hero-title" id="heroTitle">粘贴视频网址，开始解析</h2>
-        <p class="hero-sub">由本机 yt-dlp 读取实际可用格式，生成可复制到 macOS zsh 的命令。应用不下载、不上传、不接触 Cookie 内容。</p>
+        <h2 class="hero-title" id="heroTitle">粘贴网址，解析实际格式</h2>
+        <p class="hero-sub">本机 yt-dlp 读取可用格式，只生成命令。不下载、不上传、不接触 Cookie 内容。</p>
 
         <div class="url-row">
           <label class="sr-only" for="urlInput">视频网址</label>
@@ -49,10 +49,10 @@
           <button class="btn btn-primary btn-hero" id="btnParse" type="button">开始解析</button>
           <button class="btn btn-ghost hidden" id="btnRetry" type="button">重试</button>
         </div>
-        <p class="url-hint" id="urlHint">强制单视频解析，不会展开整个播放列表。</p>
+        <p class="url-hint" id="urlHint">强制单视频解析，不会展开播放列表。</p>
 
         <details class="advanced" id="advancedOptions">
-          <summary>高级选项 · 登录状态与 Chrome profile</summary>
+          <summary>高级选项：登录状态与 Chrome profile</summary>
           <div class="advanced-body">
             <label class="check">
               <input type="checkbox" id="useCookies">
@@ -126,6 +126,24 @@
                   aria-selected="false" aria-controls="formatArea" tabindex="-1">仅视频</button>
         </div>
         <div class="tab-note" id="tabNote"></div>
+
+        <div class="format-tools" id="formatTools">
+          <div class="field-inline">
+            <label for="formatSort">排序</label>
+            <select id="formatSort" class="input input-sm" aria-label="格式排序方式">
+              <option value="default">按 yt-dlp 返回顺序</option>
+              <option value="quality">清晰度 / 码率从高到低</option>
+              <option value="id">按格式 ID</option>
+            </select>
+          </div>
+          <div class="field-inline grow">
+            <label for="formatFilter">筛选格式</label>
+            <input id="formatFilter" class="input input-sm" type="search" autocomplete="off" spellcheck="false"
+                   placeholder="ID、容器、编码或分辨率" aria-label="筛选格式">
+          </div>
+          <button class="btn btn-quiet btn-sm hidden" id="btnClearFilter" type="button">清除筛选</button>
+        </div>
+
         <div class="format-availability" id="formatAvailability"></div>
         <div id="formatArea" role="tabpanel" tabindex="0" aria-label="格式列表"></div>
       </section>
@@ -143,7 +161,6 @@
           </summary>
           <div class="fold-body">
             <div class="path-notice">
-              <span class="notice-icon" aria-hidden="true">i</span>
               <div><strong>关于本机路径</strong>：浏览器出于安全限制不会直接暴露本机路径。可手动输入绝对路径，或点「浏览」由本机服务端在<strong>允许根目录</strong>内选择文件夹；HTML 文件选择器在这里读不到任意绝对路径。</div>
             </div>
 
@@ -204,9 +221,10 @@
         </div>
 
         <div class="error-box hidden" id="commandError" role="alert"></div>
+        <div class="command-stale hidden" id="commandStale" role="status" aria-live="polite"></div>
         <div class="command-box hidden" id="commandBox">
           <div class="command-bar">
-            <span class="command-title">可复制命令 · 高对比度代码区</span>
+            <span class="command-title">可复制命令</span>
             <button class="btn btn-copy" id="btnCopy" type="button">复制命令</button>
           </div>
           <pre id="commandText" tabindex="0" aria-label="生成的命令文本"></pre>
@@ -221,23 +239,22 @@
     <aside class="rail" id="summaryRail" aria-label="当前选择摘要">
       <section class="card summary-card" id="summaryCard" aria-labelledby="summaryHeading">
         <div class="rail-head">
-          <button class="rail-toggle" id="railToggle" type="button" aria-expanded="false" aria-controls="summaryMain">
-            <span class="rail-title" id="summaryHeading">当前选择</span>
-            <span class="rail-chev" aria-hidden="true">⌄</span>
-          </button>
+          <h2 class="rail-title" id="summaryHeading">当前选择</h2>
           <span class="rail-compact" id="railCompact">尚未解析</span>
+          <button class="rail-toggle" id="railToggle" type="button" aria-expanded="false" aria-controls="summaryMain"
+                  aria-label="展开或收起当前选择摘要"><span class="rail-chev" aria-hidden="true">⌄</span></button>
         </div>
 
         <div class="summary-main" id="summaryMain">
           <dl class="summary-list">
-            <div class="summary-row"><dt>媒体类型</dt><dd id="sumMedia">—</dd></div>
-            <div class="summary-row"><dt>格式</dt><dd id="sumFormat">—</dd></div>
-            <div class="summary-row"><dt>输出目录</dt><dd class="sum-path" id="sumDir">—</dd></div>
-            <div class="summary-row"><dt>文件名</dt><dd class="sum-path" id="sumName">—</dd></div>
-            <div class="summary-row"><dt>Cookie 状态</dt><dd id="sumCookie">—</dd></div>
+            <div class="summary-row"><dt>媒体类型</dt><dd id="sumMedia">未设置</dd></div>
+            <div class="summary-row"><dt>格式</dt><dd id="sumFormat">未设置</dd></div>
+            <div class="summary-row"><dt>输出目录</dt><dd class="sum-path" id="sumDir">未设置</dd></div>
+            <div class="summary-row"><dt>文件名</dt><dd class="sum-path" id="sumName">未设置</dd></div>
+            <div class="summary-row"><dt>Cookie 状态</dt><dd id="sumCookie">未设置</dd></div>
             <div class="summary-row"><dt>合并容器</dt><dd id="sumContainer">生成后判定</dd></div>
           </dl>
-          <p class="summary-footnote">合并容器由后端按实际编码判定，生成命令后回填，不会预先假定 MP4 / MKV。</p>
+          <p class="summary-footnote">合并容器由后端按实际编码判定，生成命令后回填，不会预先假定容器。</p>
         </div>
 
         <div class="generate-hint warn" id="generateHint" role="status" aria-live="polite">还需：先解析视频</div>
@@ -251,7 +268,7 @@
   </div>
 
   <footer>
-    <span>yt-dlp Dashboard · 本机工具</span>
+    <span>yt-dlp Dashboard，本机工具</span>
     <span>不下载、不上传、不保存 Cookie 与解析原始数据</span>
   </footer>
 </div>
@@ -336,6 +353,6 @@
 </div>
 
 <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-<script src="/static/app.js?v=1.1.0" defer></script>
+<script src="/static/app.js?v=1.2.0" defer></script>
 </body>
 </html>
