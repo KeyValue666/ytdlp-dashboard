@@ -18,6 +18,13 @@ data/
 .env
 .env.local
 
+# 本机 Cookie 文件：内含网站登录凭证，绝对禁止入库、禁止上传
+# 任何情况下都不要 git add -f 这个文件
+cookies.txt
+data/cookies.txt
+cookies-*.txt
+*-cookies.txt
+
 # WorkBuddy 项目数据（可能含本机路径的工作日志），不入库
 .workbuddy/
 

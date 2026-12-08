@@ -1,5 +1,25 @@
 # 变更记录
 
+## v1.4.1 — 2026-12-08
+
+修复 Cookie 读取失败的错误分类。不改变接口、请求体与响应结构。
+
+### 修复
+
+- `COOKIE_LOCKED` 正则原本只认 `could not copy chrome cookie database`，漏掉了 macOS 权限不足时的真实文案 `could not find chrome cookies database`，导致这类失败被归到通用 `PARSE_FAILED`，页面显示「yt-dlp 未能返回可用元数据」，让用户误以为是视频本身没有可用格式。
+- 现在 `could not (copy|find) <browser> cookies? database`、`chrome ... access`、`operation not permitted ... chrome|cookie` 都会正确归类为 `COOKIE_LOCKED`。
+- 提示文案改为先指向「完全磁盘访问权限」这一真实根因，其次才是退出 Chrome 与 profile 名称。
+
+### 测试
+
+- `tests/test_core.py` 新增 `TestCookieErrorClassification`（4 项）：Chrome / Firefox 数据库缺失、数据库被复制锁定、无关错误不被误判。用例中的绝对路径用拼接构造，不触发「源码不得硬编码用户绝对路径」检查。
+
+### 文档
+
+- README 第 6 节补充：macOS 完全磁盘访问权限的配置步骤；B 站会员音质（30250 / 30251）需要会员 Cookie 才会下发，且带 Cookie 后必须重新解析。
+
+---
+
 ## v1.4.0 — 2026-12-08
 
 后端关键节点日志。不改变任何接口路径、请求体、响应结构与安全边界。

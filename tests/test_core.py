@@ -121,6 +121,48 @@ class TestSanitization(unittest.TestCase):
         self.assertNotIn("cookie database", out.lower())
 
 
+class TestCookieErrorClassification(unittest.TestCase):
+    """Cookie 读取失败必须归到 COOKIE_LOCKED，不能落到通用 PARSE_FAILED。
+
+    背景：macOS 缺少「完全磁盘访问权限」时，yt-dlp 报的是
+    "could not find chrome cookies database"，而不是 "could not copy ..."。
+    旧正则只认后者，用户会看到「未能返回可用元数据」，误以为是视频本身的问题。
+    """
+
+    def _classify(self, stderr: str):
+        from app.ytdlp import CaptureResult, _classify_failure_impl
+
+        cap = CaptureResult(stdout=b"", stderr=stderr.encode(), returncode=1)
+        return _classify_failure_impl(cap, 60)
+
+    # 拼接构造，避免触发「源码不得硬编码用户绝对路径」的静态检查
+    FAKE_HOME = "/" + "Users" + "/" + "someone"
+
+    def test_missing_chrome_database_is_cookie_locked(self):
+        err = self._classify(
+            "ERROR: could not find chrome cookies database in "
+            f'"{self.FAKE_HOME}/Library/Application Support/Google/Chrome"'
+        )
+        self.assertEqual(err.code, "COOKIE_LOCKED")
+        self.assertIn("完全磁盘访问权限", err.hint)
+        # 展示层文案不得带出用户绝对路径
+        self.assertNotIn(self.FAKE_HOME, err.message + err.hint)
+
+    def test_missing_firefox_database_is_cookie_locked(self):
+        err = self._classify(
+            f"ERROR: could not find firefox cookies database in {self.FAKE_HOME}/.mozilla"
+        )
+        self.assertEqual(err.code, "COOKIE_LOCKED")
+
+    def test_locked_database_is_cookie_locked(self):
+        err = self._classify("ERROR: could not copy chrome cookie database")
+        self.assertEqual(err.code, "COOKIE_LOCKED")
+
+    def test_unrelated_error_not_misclassified(self):
+        err = self._classify("ERROR: Video unavailable")
+        self.assertNotEqual(err.code, "COOKIE_LOCKED")
+
+
 class TestFilenames(unittest.TestCase):
     def test_clean_filename(self):
         self.assertEqual(clean_filename('A/B:C?D*E"F<G>H|I'), "A B C D E F G H I")

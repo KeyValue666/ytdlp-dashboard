@@ -61,11 +61,15 @@ _AUTH_PATTERNS: list[tuple[str, str, str, bool]] = [
     # (错误码, 正则, 给用户的建议, 是否属于“需要登录”)
     (
         "COOKIE_LOCKED",
-        r"(?i)(could not copy chrome cookie database|database is locked|"
-        r"chrome.*cookie.*(locked|permission|decrypt|keychain)|"
-        r"failed to (load|read|decrypt).*cookie|cookies-from-browser.*(error|fail))",
-        "无法读取 Chrome Cookie。请先完全退出 Chrome 后重试；若使用非默认配置文件，"
-        "在「Chrome profile」中填写配置文件名。应用不会重试，也不会读取或保存任何 Cookie 内容。",
+        r"(?i)(could not (copy|find) \w+ cookies? database|database is locked|"
+        r"chrome.*cookie.*(locked|permission|decrypt|keychain|access)|"
+        r"failed to (load|read|decrypt).*cookie|cookies-from-browser.*(error|fail)|"
+        r"operation not permitted.*(chrome|cookie))",
+        "无法读取浏览器 Cookie。最常见原因是 macOS 未授予「完全磁盘访问权限」："
+        "打开 系统设置 → 隐私与安全性 → 完全磁盘访问权限，把启动本服务的终端或 PyCharm 加进去并勾选，"
+        "然后完全退出并重开该程序，再重启服务。其次是 Chrome 仍在运行（请完全退出），"
+        "或使用了非默认配置文件名（在「Chrome profile」中填写）。"
+        "应用不会重试，也不会读取或保存任何 Cookie 内容。",
         False,
     ),
     (
