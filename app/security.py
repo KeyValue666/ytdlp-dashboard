@@ -10,6 +10,7 @@ import hmac
 import ipaddress
 import re
 import secrets
+import socket
 import threading
 import time
 from collections import deque
@@ -112,6 +113,39 @@ class LocalGuardMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+class ResponseHeadersMiddleware(BaseHTTPMiddleware):
+    """统一安全响应头；静态资源禁用浏览器强缓存。
+
+    静态资源不再依赖手工 ``?v=`` 版本号：``no-cache`` 要求每次用 ETag /
+    Last-Modified 回源校验，StaticFiles 会正常返回 304，既不失效也不浪费带宽。
+    """
+
+    _CSP = (
+        "default-src 'self'; "
+        "script-src 'self'; "
+        "style-src 'self'; "
+        "img-src 'self' data:; "
+        "font-src 'self'; "
+        "connect-src 'self'; "
+        "object-src 'none'; "
+        "base-uri 'none'; "
+        "form-action 'none'; "
+        "frame-ancestors 'none'"
+    )
+
+    async def dispatch(self, request: Request, call_next):
+        response = await call_next(request)
+        headers = response.headers
+        headers.setdefault("Content-Security-Policy", self._CSP)
+        headers.setdefault("X-Content-Type-Options", "nosniff")
+        headers.setdefault("X-Frame-Options", "DENY")
+        headers.setdefault("Referrer-Policy", "no-referrer")
+        headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+        if request.url.path.startswith("/static/"):
+            headers["Cache-Control"] = "no-cache, must-revalidate"
+        return response
+
+
 # ---------------------------------------------------------------- 输入校验
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 _FORMAT_ID_RE = re.compile(r"^[A-Za-z0-9._+\-]{1,64}$")
@@ -166,6 +200,40 @@ def validate_url(raw: str) -> str:
     elif host.endswith((".local", ".internal", ".localhost")):
         raise ValidationError("不接受指向本机或内网域名的网址")
     return url
+
+
+def assert_host_is_public(url: str) -> None:
+    """解析域名并拒绝指向本机 / 内网的解析结果（防 DNS rebinding 绕过）。
+
+    ``validate_url`` 只能拦住字面 IP；域名指向 127.0.0.1 或 192.168.x.x 时
+    必须在这里补一刀。解析失败（离线、域名不存在）不阻断，交给 yt-dlp 报错，
+    避免在断网环境下误伤正常输入。
+    """
+    try:
+        host = urlsplit(url).hostname or ""
+    except ValueError:
+        return
+    if not host:
+        return
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except (socket.gaierror, OSError, UnicodeError):
+        return
+    for info in infos:
+        raw = str(info[4][0]).split("%", 1)[0]
+        try:
+            addr = ipaddress.ip_address(raw)
+        except ValueError:
+            continue
+        if (
+            addr.is_loopback
+            or addr.is_private
+            or addr.is_link_local
+            or addr.is_reserved
+            or addr.is_multicast
+            or addr.is_unspecified
+        ):
+            raise ValidationError("该域名解析到本机或内网地址，已拒绝（SSRF 防护）")
 
 
 def validate_chrome_profile(profile: str | None) -> str:

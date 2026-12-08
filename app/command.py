@@ -177,6 +177,15 @@ def build_command(
 
     command = " ".join(shlex.quote(part) for part in argv)
 
+    # 自检：生成的可复制命令必须能被 shlex 反解回完全相同的 argv。
+    # 正常路径不会触发；一旦触发说明转义有缺陷，宁可报错也不返回错命令。
+    try:
+        roundtrip = shlex.split(command)
+    except ValueError as exc:
+        raise CommandError(f"生成的命令无法被 shell 正确解析：{exc}") from None
+    if roundtrip != argv:
+        raise CommandError("生成的命令与参数数组不一致，已拒绝返回（内部一致性校验失败）")
+
     notes = [
         "命令仅生成、不会在网页或后台执行下载；复制到 macOS zsh 终端后由你手动运行。",
         "已启用 --no-overwrites 防覆盖；" + (

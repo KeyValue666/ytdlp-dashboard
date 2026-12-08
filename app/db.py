@@ -2,6 +2,9 @@
 
 只保存用户偏好，绝不保存：Cookie 内容、yt-dlp 原始 JSON、视频流 URL、解析结果。
 SQL 全部使用参数化语句，不拼接任何用户输入。
+
+表结构通过 ``schema_version`` 表管理版本，迁移函数必须幂等：
+新增表 / 字段时把 ``SCHEMA_VERSION`` 加一，并在 ``_MIGRATIONS`` 追加迁移。
 """
 
 from __future__ import annotations
@@ -9,7 +12,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from .config import CONFIG
 
@@ -31,6 +34,9 @@ DEFAULTS: dict[str, str] = {
 }
 
 _WRITABLE_KEYS = frozenset(DEFAULTS)
+
+# 当前 schema 版本。1 = 初始 settings 表；后续迁移在此递增。
+SCHEMA_VERSION = 1
 
 
 class StoreError(RuntimeError):
@@ -56,11 +62,90 @@ def _mysql_connect():
     )
 
 
+# ---------------------------------------------------------------- 迁移
+def _migrate_v1_sqlite(conn: sqlite3.Connection) -> None:
+    """v1：用户设置表。"""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS settings ("
+        "  key TEXT PRIMARY KEY,"
+        "  value TEXT NOT NULL,"
+        "  updated_at REAL NOT NULL"
+        ")"
+    )
+
+
+def _migrate_v1_mysql(conn) -> None:
+    with conn.cursor() as cur:
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS settings ("
+            "  `key` VARCHAR(191) NOT NULL PRIMARY KEY,"
+            "  `value` TEXT NOT NULL,"
+            "  `updated_at` DOUBLE NOT NULL"
+            ") CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+        )
+
+
+# 版本号 -> 迁移函数。新增迁移只追加，不改历史项。
+_MIGRATIONS: dict[int, Callable[..., None]] = {
+    1: _migrate_v1_sqlite,
+}
+_MYSQL_MIGRATIONS: dict[int, Callable[..., None]] = {
+    1: _migrate_v1_mysql,
+}
+
+
+def _run_sqlite_migrations(conn: sqlite3.Connection) -> int:
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS schema_version ("
+        "  id INTEGER PRIMARY KEY,"
+        "  version INTEGER NOT NULL"
+        ")"
+    )
+    row = conn.execute("SELECT version FROM schema_version WHERE id = 1").fetchone()
+    current = int(row[0]) if row else 0
+    for version in range(current + 1, SCHEMA_VERSION + 1):
+        migrate = _MIGRATIONS.get(version)
+        if migrate is None:
+            raise StoreError(f"缺少 SQLite schema 迁移：v{version}")
+        migrate(conn)
+        conn.execute(
+            "INSERT INTO schema_version(id, version) VALUES(1, ?) "
+            "ON CONFLICT(id) DO UPDATE SET version = excluded.version",
+            (version,),
+        )
+    return max(current, SCHEMA_VERSION)
+
+
+def _run_mysql_migrations(conn) -> int:
+    with conn.cursor() as cur:
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS schema_version ("
+            "  id INT NOT NULL PRIMARY KEY,"
+            "  version INT NOT NULL"
+            ") CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+        )
+        cur.execute("SELECT version FROM schema_version WHERE id = 1")
+        row = cur.fetchone()
+        current = int(row[0]) if row else 0
+        for version in range(current + 1, SCHEMA_VERSION + 1):
+            migrate = _MYSQL_MIGRATIONS.get(version)
+            if migrate is None:
+                raise StoreError(f"缺少 MySQL schema 迁移：v{version}")
+            migrate(conn)
+            cur.execute(
+                "INSERT INTO schema_version(id, version) VALUES(1, %s) "
+                "ON DUPLICATE KEY UPDATE version = VALUES(version)",
+                (version,),
+            )
+    return max(current, SCHEMA_VERSION)
+
+
 class SettingsStore:
     """SQLite（默认）与 MySQL 8（可选）的统一薄封装。"""
 
     def __init__(self) -> None:
         self.backend = CONFIG.db_backend
+        self.schema_version = 0
         self._lock = threading.Lock()
         if self.backend not in {"sqlite", "mysql"}:
             raise StoreError(f"不支持的数据库后端：{self.backend}（可选值：sqlite / mysql）")
@@ -73,30 +158,16 @@ class SettingsStore:
             conn = sqlite3.connect(str(CONFIG.db_path), timeout=5)
             try:
                 conn.execute("PRAGMA journal_mode=WAL")
-                conn.execute(
-                    "CREATE TABLE IF NOT EXISTS settings ("
-                    "  key TEXT PRIMARY KEY,"
-                    "  value TEXT NOT NULL,"
-                    "  updated_at REAL NOT NULL"
-                    ")"
-                )
+                self.schema_version = _run_sqlite_migrations(conn)
                 conn.commit()
             finally:
                 conn.close()
         else:
             conn = _mysql_connect()
             try:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "CREATE TABLE IF NOT EXISTS settings ("
-                        "  `key` VARCHAR(191) NOT NULL PRIMARY KEY,"
-                        "  `value` TEXT NOT NULL,"
-                        "  `updated_at` DOUBLE NOT NULL"
-                        ") CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
-                    )
+                self.schema_version = _run_mysql_migrations(conn)
             finally:
                 conn.close()
-            self._seed()
 
     def _seed(self) -> None:
         """首次启动时把默认设置写入数据库（MySQL 无 UPSERT 种子时用）。"""

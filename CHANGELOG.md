@@ -1,5 +1,46 @@
 # 变更记录
 
+## v1.3.0 — 2026-12-08
+
+P0 工程加固：不新增业务功能，补齐缓存、版本、迁移、错误、DNS、CSP、测试七块地基。
+
+### 缓存与版本
+
+- 静态资源统一由服务端返回 `Cache-Control: no-cache, must-revalidate`，配合 ETag 回源校验（未修改返回 304）。移除 `index.html` 中 `styles.css` / `app.js` 两处 `?v=`，**不再需要手工 bump 版本号**。
+- `app/__init__.py::__version__` 升到 `1.3.0` 作为唯一版本源；`bootstrap` 新增 `schema_version` 字段并在页脚展示 `app_version`。
+
+### 数据库
+
+- 新增 `schema_version` 表与幂等迁移框架（SQLite / MySQL 各一套）。v1 迁移即现有 `settings` 表；旧库启动后自动补版本记录，已有设置原样保留（实机验证：4 条设置键与值均未变）。
+
+### 解析与安全
+
+- 错误分类收敛：对外 `message` 改为后端固定的中文摘要，脱敏后的原文只放在新增的 `detail` 字段（前端折叠为「技术细节（已脱敏）」）；补 exit code 2 的提示映射。不再把站点 stderr 直接当展示文案。
+- 新增 `assert_host_is_public()`：在字面 IP 校验之后解析域名，命中 loopback / private / link-local / reserved / multicast 直接拒绝（防 DNS rebinding 绕过 SSRF 防护）；DNS 解析失败放行，交给 yt-dlp 报错，避免离线误伤。
+- `build_command()` 返回前用 `shlex.split` 反解命令并与 argv 逐项比对，不一致直接抛 `CommandError`。
+- 新增安全响应头中间件：CSP（`default-src 'self'`，含 `object-src 'none'`、`base-uri 'none'`、`frame-ancestors 'none'`）、`X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`Cross-Origin-Opener-Policy: same-origin`。页面无内联 `style` 属性，因此 CSP 不含 `unsafe-inline`。
+
+### 配置
+
+- `YTDLP_PARSE_CACHE_TTL`、`YTDLP_PARSE_CACHE_CAPACITY`、`YTDLP_TOOLS_CACHE_TTL` 三项从硬编码改为 `CONFIG` + 环境变量，`.env.example` 同步。
+
+### 测试
+
+- 新增 `requirements-dev.txt`（httpx）；未安装时接口测试自动跳过，不会拖垮 `unittest discover`。
+- `tests/test_api.py`：19 项。`TestClient` + 内存假存储，覆盖 health / bootstrap / 安全头 / 静态缓存 / 伪造 Host / CSRF / 设置读写 / 目录越界 / 解析成功与错误映射 / 命令生成与 roundtrip / DNS 校验；**不读写真实 SQLite、不调用真实 yt-dlp**。
+- `tests/test_frontend_contract.py`：8 项。校验 app.js 引用的 DOM id 全部存在（含运行期 `splitSummary`）、前端接口路径都在后端路由中、`data-media` 取值不变、无内联 style、无外部 CDN、命令仍由 `textContent` 写入。
+- 全量 **63 项**通过（36 + 19 + 8）。
+
+### 验证
+
+- 8766 实机：`app_version=1.3.0`、`schema_version=1`；`/` 与 `/static/*` 的 CSP、nosniff、X-Frame-Options、no-cache 全部生效；带 `If-None-Match` 的二次请求返回 304；旧库迁移后 4 条设置键与值完整保留。
+- 无头 Chrome `--dump-dom`（纯文本，未截图、未做图像分析）确认 CSP 下 `app.js` 正常执行：页脚渲染 `v1.3.0`，三个工具 chip 均为「就绪」，无 CSP 违规标记。
+- 未改动任何业务逻辑、接口路径与请求体；`bootstrap` 仅新增 `schema_version` 一个字段。
+
+### 兼容性说明
+
+- `SettingsPayload.allowed_roots` 保留未删：v1.0.3 起页面已无该入口，但删除字段会破坏既有 API 调用方；作为兼容字段保留，配置仍以 `.env` 的 `YTDLP_ALLOWED_ROOTS` 为准。
+
 ## v1.2.0 — 2026-12-04
 
 按 Hallmark 的 app-screen 规则重做界面系统与交互。**只改前端三文件与文档**；后端 Python、8 个接口、SQLite、安全策略、命令生成逻辑零改动。按用户要求，本轮验证全程不使用截图与图像分析。

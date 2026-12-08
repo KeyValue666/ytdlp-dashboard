@@ -13,7 +13,7 @@ from . import __version__
 from .api import router as api_router
 from .config import CONFIG, STATIC_DIR
 from .files import ensure_default_dirs
-from .security import LocalGuardMiddleware
+from .security import LocalGuardMiddleware, ResponseHeadersMiddleware
 
 
 @asynccontextmanager
@@ -43,6 +43,8 @@ app.add_middleware(
 )
 # 后添加的中间件位于最外层，先于 CORS 执行，能主动拒绝非法 Host / Origin。
 app.add_middleware(LocalGuardMiddleware)
+# 最外层统一补安全响应头与静态资源缓存策略。
+app.add_middleware(ResponseHeadersMiddleware)
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 app.include_router(api_router)

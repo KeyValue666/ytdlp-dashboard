@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 from .config import CONFIG
 from .security import (
     ValidationError,
+    assert_host_is_public,
     sanitize_text,
     validate_chrome_profile,
     validate_format_id,
@@ -105,12 +106,15 @@ _AUTH_PATTERNS: list[tuple[str, str, str, bool]] = [
 
 
 class ParseError(RuntimeError):
-    def __init__(self, code: str, message: str, hint: str = "", auth_required: bool = False) -> None:
+    def __init__(
+        self, code: str, message: str, hint: str = "", auth_required: bool = False, detail: str = ""
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.hint = hint
         self.auth_required = auth_required
+        self.detail = detail
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -118,7 +122,25 @@ class ParseError(RuntimeError):
             "message": sanitize_text(self.message),
             "hint": sanitize_text(self.hint),
             "auth_required": self.auth_required,
+            "detail": sanitize_text(self.detail, 600),
         }
+
+
+# 对外展示的错误摘要：固定由后端生成，不透传站点原文。
+_SUMMARY_BY_CODE = {
+    "COOKIE_LOCKED": "无法读取本机 Chrome Cookie",
+    "AUTH_REQUIRED": "该视频需要登录或会员权限",
+    "VIDEO_UNAVAILABLE": "视频当前不可用",
+    "UNSUPPORTED_URL": "该网址未解析出可用格式",
+    "OLD_VERSION": "本机 yt-dlp 版本可能过旧",
+    "NETWORK_ERROR": "网络访问失败",
+    "PARSE_FAILED": "yt-dlp 未能返回可用元数据",
+}
+
+# yt-dlp 非零退出码的有限映射；未知退出码只作附加提示，不猜测原因。
+_EXIT_HINTS = {
+    2: "yt-dlp 参数解析失败（可能是版本差异导致参数不兼容），建议先升级 yt-dlp。",
+}
 
 
 @dataclass
@@ -246,28 +268,47 @@ def probe_tools() -> dict[str, Any]:
 
 # ---------------------------------------------------------------- 错误分类
 def _classify_failure(cap: CaptureResult, timeout: int) -> ParseError:
+    """把失败归类为稳定错误码 + 后端摘要。
+
+    展示层只使用 ``message`` / ``hint``；``detail`` 是脱敏后的原文摘要，
+    仅用于折叠展示与排障，绝不进入日志或落盘。
+    """
+    stderr = cap.stderr.decode("utf-8", "replace")
+    detail = sanitize_text(stderr, 600)
     if cap.timed_out:
         return ParseError(
             "TIMEOUT",
             f"解析超时（超过 {timeout} 秒）",
             "网络可能较慢或站点响应异常；可稍后重试，或在设置中调大 YTDLP_PARSE_TIMEOUT。",
+            detail=detail,
         )
     if cap.overflow:
         return ParseError(
             "OUTPUT_TOO_LARGE",
             "yt-dlp 输出超过大小上限，已终止进程",
             "该页面元数据异常庞大（可能是播放列表或异常响应）；已强制单视频解析，请更换链接。",
+            detail=detail,
         )
-    stderr = cap.stderr.decode("utf-8", "replace")
     for code, pattern, hint, auth in _AUTH_PATTERNS:
         if re.search(pattern, stderr):
-            summary = sanitize_text(stderr, 500)
-            return ParseError(code, summary or code, hint, auth)
-    summary = sanitize_text(stderr or cap.stdout[:500].decode("utf-8", "replace"), 500)
+            return ParseError(
+                code,
+                _SUMMARY_BY_CODE.get(code, code),
+                hint,
+                auth,
+                detail=detail,
+            )
+    fallback_hint = "请确认网址有效、站点受支持，且 yt-dlp 为较新版本。完整错误详情已做脱敏处理。"
+    exit_hint = _EXIT_HINTS.get(cap.returncode)
+    if exit_hint:
+        fallback_hint = f"{exit_hint} {fallback_hint}"
+    if not detail:
+        detail = sanitize_text(cap.stdout[:500].decode("utf-8", "replace"), 600)
     return ParseError(
         "PARSE_FAILED",
-        summary or "yt-dlp 未能返回可用元数据",
-        "请确认网址有效、站点受支持，且 yt-dlp 为较新版本。完整错误详情已做脱敏处理。",
+        _SUMMARY_BY_CODE["PARSE_FAILED"],
+        fallback_hint,
+        detail=detail,
     )
 
 
@@ -452,6 +493,7 @@ def build_parse_argv(url: str, use_cookies: bool, profile: str) -> list[str]:
 def do_parse(url: str, use_cookies: bool, chrome_profile: str) -> dict[str, Any]:
     """执行一次解析并返回严格白名单化的数据。"""
     url = validate_url(url)
+    assert_host_is_public(url)
     profile = validate_chrome_profile(chrome_profile)
     argv = build_parse_argv(url, use_cookies, profile)
     cap = _run_capture(argv, CONFIG.parse_timeout, CONFIG.max_output_bytes)
@@ -497,9 +539,11 @@ def do_parse(url: str, use_cookies: bool, chrome_profile: str) -> dict[str, Any]
         if auth_required
         else ""
     )
+    failure_detail = ""
     if not normalized and cap.stderr:
         # 有报错但未返回格式：按错误模式给出更具体的提示
         failure = _classify_failure(cap, CONFIG.parse_timeout)
+        failure_detail = failure.detail
         if failure.code in {"AUTH_REQUIRED", "VIDEO_UNAVAILABLE"}:
             auth_required = True
             auth_source = "yt-dlp 的实际错误信息"
@@ -511,6 +555,7 @@ def do_parse(url: str, use_cookies: bool, chrome_profile: str) -> dict[str, Any]
             "未解析到任何可用格式",
             (auth_hint or "该链接可能不受支持、需要登录，或站点返回异常。") + " 可勾选 Chrome Cookie 后重试。",
             auth_required,
+            detail=failure_detail,
         )
 
     entry = PARSE_CACHE.put(url, groups)
@@ -593,4 +638,4 @@ class ParseCache:
             return entry
 
 
-PARSE_CACHE = ParseCache()
+PARSE_CACHE = ParseCache(CONFIG.parse_cache_ttl, CONFIG.parse_cache_capacity)

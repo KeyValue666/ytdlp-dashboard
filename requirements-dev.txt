@@ -1,0 +1,4 @@
+# 仅测试需要：FastAPI TestClient 依赖 httpx。运行时不需要这些。
+# 用法：./.venv/bin/pip install -r requirements-dev.txt
+-r requirements.txt
+httpx>=0.27,<1.0

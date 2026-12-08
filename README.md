@@ -33,6 +33,7 @@ ytdlp-dashboard/
 ├── .env.example              # 配置示例（复制为 .env）
 ├── run.py                    # PyCharm / IDE 一键运行入口
 ├── requirements.txt          # 核心依赖
+├── requirements-dev.txt      # 测试依赖（httpx，仅开发/CI 需要）
 ├── requirements-mysql.txt    # 可选 MySQL 8 依赖
 ├── app/
 │   ├── __init__.py
@@ -52,7 +53,10 @@ ytdlp-dashboard/
 │   ├── styles.css            # 样式（含窄屏适配）
 │   └── app.js                # 原生 JS 交互
 ├── scripts/start.sh          # 本机启动脚本
-├── tests/test_core.py        # 离线自检（36 项）
+├── tests/
+│   ├── test_core.py          # 纯函数离线自检（36 项）
+│   ├── test_api.py           # 接口层 TestClient + DNS 校验（19 项）
+│   └── test_frontend_contract.py  # 前端 DOM / 接口契约（8 项）
 └── data/                     # 运行时生成，已忽略，不入库
     └── settings.db           # SQLite 数据库
 ```
@@ -146,8 +150,12 @@ cp .env.example .env
 | `YTDLP_MAX_OUTPUT_BYTES` | `8388608` | yt-dlp 输出上限，超限立即终止进程 |
 | `YTDLP_RATE_LIMIT` / `YTDLP_RATE_WINDOW` | `12` / `60` | 每 60 秒最多 12 次解析 |
 | `YTDLP_MIN_VERSION` | `2024.01.01` | 低于此版本给出警告 |
+| `YTDLP_PARSE_CACHE_TTL` / `YTDLP_PARSE_CACHE_CAPACITY` | `1800` / `20` | 解析结果的进程内缓存时长（秒）与最多条数 |
+| `YTDLP_TOOLS_CACHE_TTL` | `300` | yt-dlp / FFmpeg / FFprobe 版本探测结果缓存时长（秒） |
 
 **SQLite 是默认数据库**，首次启动自动建表，只保存用户设置：音频输出目录、视频输出目录、最近使用的文件名规则、Chrome Cookie 默认勾选状态、Chrome profile 名称、允许的目录根路径。不保存 Cookie、不保存 yt-dlp 原始 JSON、不保存解析结果、不保存下载历史。
+
+设置库带 `schema_version` 表与幂等迁移框架（SQLite / MySQL 各一套）：启动时自动把结构升到当前版本，已有设置原样保留；后续新增表只需追加一条迁移函数。
 
 允许根目录由 `.env` 的 `YTDLP_ALLOWED_ROOTS` 在服务端启动时配置，不在页面上编辑；服务端会拒绝系统目录、用户主目录本身、隐藏目录等敏感路径。页面「本机设置」只配置音频 / 视频输出目录、文件名规则与 Cookie 开关。数据库文件与所有运行数据都在 `.gitignore` 内，**不会进入 git**。
 
@@ -175,7 +183,10 @@ cp .env.example .env
 | 请求来源 | Host 白名单、Origin / Referer 白名单、`Sec-Fetch-Site` 拒绝跨站、CORS 仅本机来源 |
 | CSRF | 进程内随机 token，所有 POST 必须带 `X-CSRF-Token`，使用常量时间比较 |
 | 数据外泄 | yt-dlp 返回字段走严格白名单；`url` / `http_headers` / `cookies` / `fragments` / 签名参数一律不出后端 |
-| 错误脱敏 | 隐藏 URL 路径与查询串、Cookie / 认证头、Cookie 数据库细节，并截断长度 |
+| 错误脱敏 | 隐藏 URL 路径与查询串、Cookie / 认证头、Cookie 数据库细节，并截断长度；对外只展示后端固定的中文摘要，脱敏原文放 `detail` 字段供折叠查看 |
+| 响应头 | CSP（`default-src 'self'`，禁止内联脚本 / 外链资源）、`X-Frame-Options: DENY`、`nosniff`、`Referrer-Policy` |
+| DNS 校验 | URL 先做字面 IP 校验，再解析域名；命中 loopback / private / link-local 直接拒绝（防 DNS rebinding 绕过） |
+| 命令自检 | 生成后用 `shlex.split` 反解并与 argv 逐项比对，不一致直接拒绝返回 |
 | 日志 | 关闭 uvicorn access log；只记录脱敏摘要，不记录完整 stderr / URL / 本机路径 |
 | 目录安全 | `realpath` 规范化、存在性 / 可写性检查、允许根白名单、拒绝隐藏目录与 symlink 逃逸、只列目录名 |
 | 命令生成 | 所有 argv 元素经 `shlex.quote`；格式 ID 必须命中本次解析缓存白名单；URL 取自服务端已校验缓存 |
@@ -197,7 +208,7 @@ cp .env.example .env
 5. 点「生成命令」→ 查看命令与容器判定依据 → 点「复制命令」（提示「命令已复制」）→ 粘贴到 macOS zsh 终端手动执行。生成后若改动格式、目录、文件名、容器策略、防覆盖或 Cookie 选项，命令会被标记为过期并禁用复制，需重新生成后再复制。
 6. 「本机设置」抽屉里点「浏览…」为本机文件夹选择音频 / 视频输出目录（只读展示，不支持手动输入路径），再点「保存设置」持久化；同时可保存文件名规则、Cookie 默认状态与 profile。允许根目录由 `.env` 配置。
 
-未选格式、目录无效、文件名为空时「生成命令」按钮禁用。改前端静态资源后必须同步 bump `index.html` 中两处 `?v=` 版本号，否则浏览器强缓存会复用旧副本。前端静态版本独立于后端 `__version__`，后端未改时应用版本不随之变化。
+未选格式、目录无效、文件名为空时「生成命令」按钮禁用。静态资源由服务端统一返回 `Cache-Control: no-cache` 并用 ETag 回源校验（未修改时返回 304），改动前端后普通刷新即可生效，**不再需要手工维护 `?v=` 版本号**。应用版本统一由 `app/__init__.py::__version__` 提供，页脚显示当前版本。
 
 ---
 
@@ -210,18 +221,19 @@ cp .env.example .env
 5. **复制命令**：生成命令后点复制，确认提示「命令已复制」；把命令贴到 zsh 里检查引号转义（含空格、`&`、单引号、`%` 的路径 / 文件名 / URL 都不能被 shell 拆开）。
 6. **重启后检查设置持久化**：保存设置 → 停掉服务 → 重新 `./scripts/start.sh` → 刷新页面，确认音频 / 视频目录、文件名规则、Cookie 默认状态、profile、允许根目录都还在。
 7. **异常与重试**：输入无效 URL、不可写目录、超时站点，确认有清晰错误信息、重试入口，且错误文本不含完整带签名的 URL、Cookie 或认证头。
-8. **离线自检**：`./.venv/bin/python -m unittest discover -s tests -v`（36 项，覆盖转义、SSRF、脱敏、容器决策、目录逃逸、静态 CR）。
+8. **离线自检**：`./.venv/bin/pip install -r requirements-dev.txt` → `./.venv/bin/python -m unittest discover -s tests -v`（63 项：纯函数 36、接口层 19、前端契约 8）。接口层使用 `TestClient` + 内存假存储，不读写真实 SQLite，也不会调用真实 yt-dlp。
 
 ---
 
 ## 10. 自检与代码审查
 
 ```bash
+./.venv/bin/pip install -r requirements-dev.txt   # 首次跑测试需要 httpx
 ./.venv/bin/python -m compileall -q app
 ./.venv/bin/python -m unittest discover -s tests -v
 ```
 
-`tests/test_core.py` 中的静态审查会检查：全项目没有 `shell=True`、`os.system`、`eval`、`exec`；`ytdlp.py` 使用 `subprocess.Popen(..., shell=False)`；响应字段白名单不含敏感键；源码和测试中没有硬编码的真实用户绝对路径；前端不执行下载命令。
+`tests/test_core.py` 中的静态审查会检查：全项目没有 `shell=True`、`os.system`、`eval`、`exec`；`ytdlp.py` 使用 `subprocess.Popen(..., shell=False)`；响应字段白名单不含敏感键；源码和测试中没有硬编码的真实用户绝对路径；前端不执行下载命令。`tests/test_frontend_contract.py` 校验 app.js 引用的 DOM id 全部存在、前端调用的接口都能在后端路由中找到、页面不引用任何外部 CDN。
 
 ---
 

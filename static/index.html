@@ -7,8 +7,8 @@
   <meta name="color-scheme" content="light">
   <meta name="description" content="在本机用 yt-dlp 解析视频实际可用格式，生成一条可复制到 macOS zsh 的下载命令；不下载、不上传、不接触 Cookie 内容。">
   <title>yt-dlp Dashboard · 本机媒体命令工作台</title>
-  <!-- 静态资源带版本号：改动前端时同步 bump，避免浏览器启发式强缓存复用旧副本 -->
-  <link rel="stylesheet" href="/static/styles.css?v=1.2.0">
+  <!-- 静态资源由服务端返回 Cache-Control: no-cache，不再需要手工 ?v= 版本号 -->
+  <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
 <div class="app">
@@ -268,7 +268,7 @@
   </div>
 
   <footer>
-    <span>yt-dlp Dashboard，本机工具</span>
+    <span>yt-dlp Dashboard，本机工具 <span class="app-version" id="appVersion">v…</span></span>
     <span>不下载、不上传、不保存 Cookie 与解析原始数据</span>
   </footer>
 </div>
@@ -353,6 +353,6 @@
 </div>
 
 <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-<script src="/static/app.js?v=1.2.0" defer></script>
+<script src="/static/app.js" defer></script>
 </body>
 </html>

@@ -94,6 +94,11 @@ class Settings:
     rate_window: int = 60
     min_ytdlp_version: str = "2024.01.01"
 
+    # 进程内缓存：解析结果只存在于内存，按 TTL 与容量淘汰；工具探测结果短缓存。
+    parse_cache_ttl: int = 1800
+    parse_cache_capacity: int = 20
+    tools_cache_ttl: int = 300
+
     # 允许的 Host / Origin 头（防 DNS rebinding 与第三方站点滥用本机服务）
     allowed_hosts: tuple[str, ...] = field(default_factory=tuple)
     allowed_origins: tuple[str, ...] = field(default_factory=tuple)
@@ -149,6 +154,9 @@ def load_settings() -> Settings:
         rate_limit=_get_int("YTDLP_RATE_LIMIT", 12, 1, 1000),
         rate_window=_get_int("YTDLP_RATE_WINDOW", 60, 1, 3600),
         min_ytdlp_version=os.environ.get("YTDLP_MIN_VERSION", "2024.01.01"),
+        parse_cache_ttl=_get_int("YTDLP_PARSE_CACHE_TTL", 1800, 60, 86400),
+        parse_cache_capacity=_get_int("YTDLP_PARSE_CACHE_CAPACITY", 20, 1, 500),
+        tools_cache_ttl=_get_int("YTDLP_TOOLS_CACHE_TTL", 300, 10, 86400),
         allowed_hosts=allowed_hosts,
         allowed_origins=allowed_origins,
     )

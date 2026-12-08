@@ -9,7 +9,7 @@
   const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ESC_MAP[c]);
 
   const state = {
-    csrf: '', tools: {}, settings: {}, limits: {}, roots: [], defaults: { audio: '', video: '' },
+    csrf: '', appVersion: '', tools: {}, settings: {}, limits: {}, roots: [], defaults: { audio: '', video: '' },
     parse: null, mediaType: 'video_audio', mode: 'muxed',
     singleId: '', splitVideo: '', splitAudio: '', selected: [],
     dirKind: 'video', dirValid: false, dirPath: '',
@@ -87,12 +87,14 @@
     try {
       const d = await api('/api/bootstrap');
       state.csrf = d.csrf_token;
+      state.appVersion = d.app_version || '';
       state.tools = d.tools;
       state.settings = d.settings;
       state.limits = d.limits || {};
       state.roots = d.allowed_roots;
       state.defaults = { audio: d.default_audio_dir, video: d.default_video_dir };
       renderTools(d.tools);
+      renderVersion();
       fillSettings(d);
       updateCookieState();
       await syncOutputDir();
@@ -119,6 +121,11 @@
       const tip = esc(t.warning || t.error || '');
       return `<span class="${cls}" title="${tip}"><b>${esc(label)}</b><small>${esc(detail)}</small></span>`;
     }).join('');
+  }
+
+  function renderVersion() {
+    const el = $('appVersion');
+    if (el) el.textContent = state.appVersion ? `v${state.appVersion}` : 'v…';
   }
 
   function renderToolsError(msg) {
@@ -268,6 +275,7 @@
     if (code === 'TIMEOUT') html += '<div class="err-hint">这是超时提示，可在 .env 中调大 YTDLP_PARSE_TIMEOUT 后重启服务。</div>';
     if (code === 'NETWORK_ERROR') html += '<div class="err-hint">本机网络或代理不可用，请检查连接后重试。</div>';
     if (code === 'COOKIE_LOCKED') html += '<div class="err-hint">Cookie 读取失败：请完全退出 Chrome 后重试，或检查 profile 名称。应用不会自动重试，也不会读取或显示任何 Cookie / 认证数据。</div>';
+    if (p.detail) html += `<details class="err-detail"><summary>技术细节（已脱敏）</summary><pre>${esc(p.detail)}</pre></details>`;
     const el = $('parseError');
     el.innerHTML = html;
     el.className = `error-box ${cls}`;

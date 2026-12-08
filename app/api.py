@@ -50,7 +50,7 @@ from .ytdlp import PARSE_CACHE, ParseError, do_parse, probe_tools
 router = APIRouter(prefix="/api")
 
 _TOOLS_CACHE: dict[str, Any] = {"data": None, "at": 0.0}
-_TOOLS_TTL = 300
+_TOOLS_TTL = CONFIG.tools_cache_ttl
 
 
 class CreateDirRequest(BaseModel):
@@ -59,6 +59,9 @@ class CreateDirRequest(BaseModel):
 
 
 def _fail(status: int, code: str, message: str, hint: str = "", **extra: Any) -> None:
+    # detail 可能来自外部 stderr，统一再脱敏一次（幂等）
+    if isinstance(extra.get("detail"), str):
+        extra["detail"] = sanitize_text(extra["detail"], 600)
     raise HTTPException(
         status_code=status,
         detail={
@@ -95,6 +98,7 @@ def bootstrap() -> dict[str, Any]:
     return {
         "csrf_token": csrf_token(),
         "app_version": __version__,
+        "schema_version": STORE.schema_version,
         "tools": tools,
         "settings": settings,
         "allowed_roots": [str(r) for r in roots],
@@ -144,7 +148,7 @@ def parse(payload: ParseRequest) -> dict[str, Any]:
         except ValidationError as exc:
             _fail(400, "INVALID_INPUT", str(exc))
         except ParseError as exc:
-            _fail(400, exc.code, exc.message, exc.hint, auth_required=exc.auth_required)
+            _fail(400, exc.code, exc.message, exc.hint, auth_required=exc.auth_required, detail=exc.detail)
     finally:
         PARSE_SLOT.release()
 
