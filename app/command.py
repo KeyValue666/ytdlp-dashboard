@@ -9,12 +9,16 @@
 
 from __future__ import annotations
 
+import logging
 import shlex
 from typing import Any
 
 from .files import DirError, escape_ytdlp_template
+from .logging import get_logger, log_event, mask_argv
 from .security import validate_chrome_profile
 from .ytdlp import YTDLP_BIN, CacheEntry
+
+_log = get_logger("command")
 
 # MP4 只接受这些实际编码组合，避免为追求 .mp4 扩展名强行合并不兼容的流
 _MP4_VIDEO_PREFIXES = ("avc1", "avc", "h264", "hvc1", "hev1", "h265")
@@ -135,7 +139,16 @@ def build_command(
         profile = validate_chrome_profile(chrome_profile)
         template_name = escape_ytdlp_template(filename)
     except (DirError, ValueError) as exc:
+        log_event(_log, logging.WARNING, "command.invalid", media=media_type, reason=str(exc))
         raise CommandError(str(exc)) from None
+
+    log_event(
+        _log, logging.DEBUG, "command.selection",
+        media=media_type,
+        ids="+".join(str(x.get("format_id")) for x in selected),
+        kinds="+".join(str(x.get("kind")) for x in selected),
+        merge=need_merge, profile=profile or None,
+    )
 
     if not output_dir:
         raise CommandError("输出目录为空")
@@ -158,6 +171,13 @@ def build_command(
     if conflict_guard:
         output_template += " [%(id)s]"  # yt-dlp 模板变量，非 shell，无需转义
     output_template += ".%(ext)s"
+
+    log_event(
+        _log, logging.DEBUG, "command.container",
+        auto=merge_info["auto"], chosen=merge_info["container"],
+        ext_policy=ext_policy, expected_ext=expected_ext,
+        reason=merge_info["reason"] or None,
+    )
 
     argv: list[str] = [YTDLP_BIN]
     if use_cookies:
@@ -182,9 +202,24 @@ def build_command(
     try:
         roundtrip = shlex.split(command)
     except ValueError as exc:
+        log_event(_log, logging.ERROR, "command.roundtrip_failed", reason=str(exc), selector=selector)
         raise CommandError(f"生成的命令无法被 shell 正确解析：{exc}") from None
     if roundtrip != argv:
+        log_event(
+            _log, logging.ERROR, "command.roundtrip_mismatch",
+            argv_len=len(argv), roundtrip_len=len(roundtrip), selector=selector,
+        )
         raise CommandError("生成的命令与参数数组不一致，已拒绝返回（内部一致性校验失败）")
+
+    log_event(
+        _log,
+        logging.DEBUG,
+        "command.built",
+        selector=selector, need_merge=need_merge,
+        container=merge_info["container"] or None,
+        cmd_len=len(command), argv_len=len(argv),
+        argv=mask_argv(argv),
+    )
 
     notes = [
         "命令仅生成、不会在网页或后台执行下载；复制到 macOS zsh 终端后由你手动运行。",

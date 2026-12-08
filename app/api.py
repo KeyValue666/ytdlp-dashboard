@@ -6,6 +6,7 @@ Host / Origin / Sec-Fetch-Site / CSRF 校验，此处再做限流与业务校验
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from pathlib import Path
@@ -34,6 +35,7 @@ from .files import (
     resolve_allowed_roots,
     validate_root_candidate,
 )
+from .logging import elapsed_ms, get_logger, log_event, mask_url
 from .models import CheckDirRequest, CommandRequest, ParseRequest, SettingsPayload
 from .security import (
     PARSE_LIMITER,
@@ -49,6 +51,8 @@ from .ytdlp import PARSE_CACHE, ParseError, do_parse, probe_tools
 
 router = APIRouter(prefix="/api")
 
+_log = get_logger("api")
+
 _TOOLS_CACHE: dict[str, Any] = {"data": None, "at": 0.0}
 _TOOLS_TTL = CONFIG.tools_cache_ttl
 
@@ -62,6 +66,13 @@ def _fail(status: int, code: str, message: str, hint: str = "", **extra: Any) ->
     # detail 可能来自外部 stderr，统一再脱敏一次（幂等）
     if isinstance(extra.get("detail"), str):
         extra["detail"] = sanitize_text(extra["detail"], 600)
+    # 只记错误码与长度：detail 是脱敏原文，仍可能含站点特征，不写日志。
+    log_event(
+        _log, logging.WARNING, "api.error",
+        status=status, code=code, message=message,
+        detail_len=len(extra.get("detail") or "") or None,
+        extra_keys=",".join(sorted(k for k in extra if k != "detail")) or None,
+    )
     raise HTTPException(
         status_code=status,
         detail={
@@ -86,15 +97,24 @@ def _check_write_limit() -> None:
 
 @router.get("/health")
 def health() -> dict[str, Any]:
+    log_event(_log, logging.DEBUG, "health.check", version=__version__)
     return {"ok": True, "version": __version__, "host": CONFIG.host, "port": CONFIG.port}
 
 
 @router.get("/bootstrap")
 def bootstrap() -> dict[str, Any]:
     """页面初始化数据：CSRF token、工具版本、已保存设置、安全边界说明。"""
+    started = time.perf_counter()
     tools = _get_tools()
     settings = STORE.get_all()
     roots = resolve_allowed_roots(settings.get(KEY_ALLOWED_ROOTS))
+    log_event(
+        _log, logging.INFO, "bootstrap.served",
+        version=__version__, schema=STORE.schema_version,
+        roots=len(roots), settings=len(settings),
+        tools_ok=sum(1 for item in tools.values() if item.get("ok")),
+        ms=elapsed_ms(started),
+    )
     return {
         "csrf_token": csrf_token(),
         "app_version": __version__,
@@ -123,10 +143,25 @@ def bootstrap() -> dict[str, Any]:
 def _get_tools(refresh: bool = False) -> dict[str, Any]:
     now = time.monotonic()
     if not refresh and _TOOLS_CACHE["data"] and now - _TOOLS_CACHE["at"] < _TOOLS_TTL:
+        log_event(
+            _log, logging.DEBUG, "tools.cache_hit",
+            age_s=round(now - _TOOLS_CACHE["at"], 1), ttl=_TOOLS_TTL,
+        )
         return _TOOLS_CACHE["data"]
+    started = time.perf_counter()
     data = probe_tools()
     _TOOLS_CACHE["data"] = data
     _TOOLS_CACHE["at"] = now
+    for key, item in data.items():
+        log_event(
+            _log,
+            logging.INFO if item.get("ok") else logging.WARNING,
+            "tools.probed",
+            tool=key, ok=item.get("ok"), version=item.get("version") or None,
+            below_min=item.get("version_ok") is False or None,
+            error=item.get("error") or None,
+        )
+    log_event(_log, logging.INFO, "tools.refreshed", refresh=refresh, ms=elapsed_ms(started))
     return data
 
 
@@ -137,32 +172,65 @@ def tools(refresh: bool = Query(default=False)) -> dict[str, Any]:
 
 @router.post("/parse")
 def parse(payload: ParseRequest) -> dict[str, Any]:
+    started = time.perf_counter()
     ok, wait = PARSE_LIMITER.check("parse")
     if not ok:
         _fail(429, "RATE_LIMIT", "解析请求过于频繁", f"请约 {wait} 秒后再试，避免对站点与本机造成压力。")
     if not PARSE_SLOT.acquire(blocking=False):
+        log_event(_log, logging.WARNING, "parse.busy")
         _fail(429, "PARSE_BUSY", "已有一个解析任务正在进行", "请等待当前解析结束后再试；应用限制同时只运行一个 yt-dlp 进程。")
+    log_event(
+        _log, logging.INFO, "parse.start",
+        url=mask_url(payload.url), cookies=payload.use_cookies,
+        profile=payload.chrome_profile or None,
+    )
     try:
         try:
-            return do_parse(payload.url, payload.use_cookies, payload.chrome_profile)
+            result = do_parse(payload.url, payload.use_cookies, payload.chrome_profile)
         except ValidationError as exc:
+            log_event(_log, logging.INFO, "parse.invalid", reason=str(exc), ms=elapsed_ms(started))
             _fail(400, "INVALID_INPUT", str(exc))
         except ParseError as exc:
+            log_event(
+                _log, logging.WARNING, "parse.failed",
+                code=exc.code, auth=exc.auth_required,
+                detail_len=len(exc.detail or "") or None, ms=elapsed_ms(started),
+            )
             _fail(400, exc.code, exc.message, exc.hint, auth_required=exc.auth_required, detail=exc.detail)
+        # 日志不允许影响主流程：全部用 get 兜底，字段缺失时留空即可。
+        video = result.get("video") or {}
+        log_event(
+            _log, logging.INFO, "parse.ok",
+            parse_id=str(result.get("parse_id") or "")[:8] or None,
+            counts=result.get("counts"),
+            auth=(result.get("auth") or {}).get("required"),
+            playlist=video.get("is_playlist"),
+            source=video.get("source"),
+            ms=elapsed_ms(started),
+        )
+        return result
     finally:
         PARSE_SLOT.release()
 
 
 @router.post("/settings")
 def save_settings(payload: SettingsPayload) -> dict[str, Any]:
+    started = time.perf_counter()
     _check_write_limit()
     values: dict[str, str] = {}
     roots = _current_roots()
+    incoming = payload.model_dump()
+    log_event(
+        _log, logging.INFO, "settings.save.start",
+        keys=",".join(sorted(k for k, v in incoming.items() if v is not None)) or "<none>",
+        roots=len(roots),
+    )
 
     for key, raw in ((KEY_AUDIO_DIR, payload.audio_dir), (KEY_VIDEO_DIR, payload.video_dir)):
         if raw is not None:
             checked = check_output_dir(raw, roots, CONFIG.allow_any_output_dir)
             if not checked["ok"]:
+                log_event(_log, logging.WARNING, "settings.dir_rejected", key=key, path=raw, reason=checked["reason"])
                 _fail(400, "DIR_INVALID", f"输出目录无效：{checked['reason']}", "请选择一个已存在、可写且位于允许根路径内的文件夹。")
             values[key] = checked["path"]
 
@@ -189,7 +257,13 @@ def save_settings(payload: SettingsPayload) -> dict[str, Any]:
     try:
         settings = STORE.update(values)
     except StoreError as exc:
+        log_event(_log, logging.ERROR, "settings.save.db_error", error=str(exc))
         _fail(500, "DB_ERROR", str(exc))
+    log_event(
+        _log, logging.INFO, "settings.save.ok",
+        written=len(values), audio_dir=values.get(KEY_AUDIO_DIR),
+        video_dir=values.get(KEY_VIDEO_DIR), ms=elapsed_ms(started),
+    )
     return {
         "settings": settings,
         "allowed_roots": [str(r) for r in resolve_allowed_roots(settings.get(KEY_ALLOWED_ROOTS))],
@@ -201,6 +275,13 @@ def check_dir(payload: CheckDirRequest) -> dict[str, Any]:
     _check_write_limit()
     roots = _current_roots()
     result = check_output_dir(payload.path, roots, CONFIG.allow_any_output_dir)
+    log_event(
+        _log,
+        logging.INFO if result["ok"] else logging.WARNING,
+        "dir.checked",
+        path=payload.path, ok=result["ok"], reason=result.get("reason") or None,
+        roots=len(roots),
+    )
     return {**result, "roots": [str(r) for r in roots]}
 
 
@@ -208,25 +289,50 @@ def check_dir(payload: CheckDirRequest) -> dict[str, Any]:
 def list_dirs(payload: CheckDirRequest) -> dict[str, Any]:
     _check_write_limit()
     try:
-        return browse_dir(payload.path, _current_roots())
+        result = browse_dir(payload.path, _current_roots())
     except DirError as exc:
+        log_event(_log, logging.WARNING, "dir.browse_rejected", path=payload.path, reason=str(exc))
         _fail(400, "DIR_INVALID", str(exc))
+    log_event(
+        _log, logging.INFO, "dir.browsed",
+        path=result.get("path"), entries=len(result.get("entries") or []),
+        has_parent=bool(result.get("parent")),
+    )
+    return result
 
 
 @router.post("/dirs/create")
 def create_dir(payload: CreateDirRequest) -> dict[str, Any]:
     _check_write_limit()
+    log_event(_log, logging.INFO, "dir.create.start", parent=payload.parent, name=payload.name)
     try:
-        return create_subdir(payload.parent, payload.name, _current_roots())
+        result = create_subdir(payload.parent, payload.name, _current_roots())
     except DirError as exc:
+        log_event(_log, logging.WARNING, "dir.create_rejected", parent=payload.parent, reason=str(exc))
         _fail(400, "DIR_INVALID", str(exc))
-    except OSError:
+    except OSError as exc:
+        log_event(_log, logging.ERROR, "dir.create_failed", parent=payload.parent, errno=exc.errno)
         _fail(400, "DIR_INVALID", "创建文件夹失败（权限不足或路径已存在）")
+    log_event(_log, logging.INFO, "dir.create.ok", path=result.get("path"), name=result.get("name"))
+    return result
 
 
 @router.post("/command")
 def generate_command(payload: CommandRequest) -> dict[str, Any]:
+    started = time.perf_counter()
     _check_write_limit()
+    log_event(
+        _log, logging.INFO, "command.start",
+        parse_id=payload.parse_id[:8],
+        media=payload.media_type,
+        formats="+".join(payload.format_ids),
+        dir=payload.output_dir,
+        filename=payload.filename,
+        cookies=payload.use_cookies,
+        profile=payload.chrome_profile or None,
+        conflict_guard=payload.conflict_guard,
+        ext_policy=payload.ext_policy,
+    )
     entry = PARSE_CACHE.get(payload.parse_id)
     if entry is None:
         _fail(400, "PARSE_EXPIRED", "本次解析结果已失效", "请重新解析视频后再生成命令（解析结果不落盘、重启即失效）。")
@@ -234,10 +340,11 @@ def generate_command(payload: CommandRequest) -> dict[str, Any]:
     roots = _current_roots()
     checked = check_output_dir(payload.output_dir, roots, CONFIG.allow_any_output_dir)
     if not checked["ok"]:
+        log_event(_log, logging.WARNING, "command.dir_rejected", reason=checked["reason"])
         _fail(400, "DIR_INVALID", f"输出目录无效：{checked['reason']}")
 
     try:
-        return build_command(
+        result = build_command(
             entry,
             media_type=payload.media_type,
             format_ids=payload.format_ids,
@@ -249,4 +356,16 @@ def generate_command(payload: CommandRequest) -> dict[str, Any]:
             ext_policy=payload.ext_policy,
         )
     except (CommandError, ValidationError) as exc:
+        log_event(_log, logging.WARNING, "command.rejected", reason=str(exc), ms=elapsed_ms(started))
         _fail(400, "COMMAND_INVALID", str(exc))
+    log_event(
+        _log, logging.INFO, "command.ok",
+        selector=result.get("selector"),
+        merge_container=result.get("merge_container") or None,
+        expected_ext=result.get("expected_ext"),
+        output_dir=result.get("output_dir"),
+        output_template=result.get("output_template"),
+        cmd_len=len(str(result.get("command") or "")),
+        ms=elapsed_ms(started),
+    )
+    return result

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hmac
 import ipaddress
+import logging
 import re
 import secrets
 import socket
@@ -21,6 +22,17 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
 from .config import CONFIG
+from .logging import (
+    bind_request_id,
+    current_request_id,
+    elapsed_ms,
+    get_logger,
+    log_event,
+    new_request_id,
+    reset_request_id,
+)
+
+_log = get_logger("security")
 
 # ---------------------------------------------------------------- CSRF
 _CSRF_TOKEN = secrets.token_urlsafe(32)
@@ -40,9 +52,10 @@ def csrf_valid(provided: str | None) -> bool:
 class RateLimiter:
     """滑动窗口限流（进程内，单机单用户足够）。"""
 
-    def __init__(self, max_calls: int, window: int) -> None:
+    def __init__(self, max_calls: int, window: int, name: str = "default") -> None:
         self.max_calls = max_calls
         self.window = window
+        self.name = name
         self._hits: dict[str, deque[float]] = {}
         self._lock = threading.Lock()
 
@@ -54,7 +67,19 @@ class RateLimiter:
             while bucket and now - bucket[0] > self.window:
                 bucket.popleft()
             if len(bucket) >= self.max_calls:
-                return False, max(1, int(self.window - (now - bucket[0])) + 1)
+                wait = max(1, int(self.window - (now - bucket[0])) + 1)
+                log_event(
+                    _log,
+                    logging.INFO,
+                    "ratelimit.reject",
+                    limiter=self.name,
+                    key=key,
+                    hits=len(bucket),
+                    max=self.max_calls,
+                    window=self.window,
+                    wait=wait,
+                )
+                return False, wait
             bucket.append(now)
             # 防止字典无限增长
             if len(self._hits) > 256:
@@ -63,8 +88,8 @@ class RateLimiter:
             return True, 0
 
 
-PARSE_LIMITER = RateLimiter(CONFIG.rate_limit, CONFIG.rate_window)
-WRITE_LIMITER = RateLimiter(max(CONFIG.rate_limit * 3, 30), CONFIG.rate_window)
+PARSE_LIMITER = RateLimiter(CONFIG.rate_limit, CONFIG.rate_window, name="parse")
+WRITE_LIMITER = RateLimiter(max(CONFIG.rate_limit * 3, 30), CONFIG.rate_window, name="write")
 
 # 解析并发上限：同一时刻只允许一个 yt-dlp 解析进程，避免拖垮本机
 PARSE_SLOT = threading.BoundedSemaphore(1)
@@ -74,8 +99,15 @@ class LocalGuardMiddleware(BaseHTTPMiddleware):
     """Host / Origin / Sec-Fetch-Site / CSRF 统一校验。"""
 
     async def dispatch(self, request: Request, call_next):
+        path = request.url.path
+        method = request.method
         host = (request.headers.get("host") or "").strip().lower()
         if host not in CONFIG.allowed_hosts:
+            log_event(
+                _log, logging.WARNING, "guard.host_rejected",
+                method=method, path=path, host=host or "<empty>",
+                allowed=",".join(CONFIG.allowed_hosts),
+            )
             return JSONResponse(
                 {"detail": "请求 Host 不被允许：本服务仅限本机回环地址访问"}, status_code=403
             )
@@ -84,6 +116,10 @@ class LocalGuardMiddleware(BaseHTTPMiddleware):
         if origin:
             origin = origin.rstrip("/").lower()
             if origin not in CONFIG.allowed_origins:
+                log_event(
+                    _log, logging.WARNING, "guard.origin_rejected",
+                    method=method, path=path, origin=origin,
+                )
                 return JSONResponse(
                     {"detail": "跨域来源被拒绝：本服务不接受第三方站点请求"}, status_code=403
                 )
@@ -96,21 +132,74 @@ class LocalGuardMiddleware(BaseHTTPMiddleware):
                 except ValueError:
                     referer_origin = ""
                 if referer_origin not in CONFIG.allowed_origins:
+                    log_event(
+                        _log, logging.WARNING, "guard.referer_rejected",
+                        method=method, path=path, referer_origin=referer_origin or "<unparsable>",
+                    )
                     return JSONResponse(
                         {"detail": "请求来源被拒绝：本服务不接受第三方站点请求"}, status_code=403
                     )
 
         # 浏览器主动标记的跨站请求，直接拒绝
-        if (request.headers.get("sec-fetch-site") or "").lower() in {"cross-site", "same-site"}:
+        site = (request.headers.get("sec-fetch-site") or "").lower()
+        if site in {"cross-site", "same-site"}:
+            log_event(
+                _log, logging.WARNING, "guard.cross_site_rejected",
+                method=method, path=path, sec_fetch_site=site,
+            )
             return JSONResponse({"detail": "跨站请求被拒绝"}, status_code=403)
 
-        if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-            if not csrf_valid(request.headers.get("x-csrf-token")):
+        if method in {"POST", "PUT", "PATCH", "DELETE"}:
+            provided = request.headers.get("x-csrf-token")
+            if not csrf_valid(provided):
+                # 只记「有没有带」，绝不记录 token 值
+                log_event(
+                    _log, logging.WARNING, "guard.csrf_rejected",
+                    method=method, path=path, header_present=bool(provided),
+                    token_len=len(provided or ""),
+                )
                 return JSONResponse(
                     {"detail": "CSRF 校验失败：请刷新页面后重试"}, status_code=403
                 )
 
         return await call_next(request)
+
+
+class RequestLogMiddleware(BaseHTTPMiddleware):
+    """每个请求一行日志，并把请求 ID 透传到响应头，便于前后端对照。"""
+
+    async def dispatch(self, request: Request, call_next):
+        rid = new_request_id()
+        token = bind_request_id(rid)
+        started = time.perf_counter()
+        path = request.url.path
+        method = request.method
+        query_len = len(request.url.query or "")
+        try:
+            try:
+                response = await call_next(request)
+            except Exception as exc:
+                log_event(
+                    _log, logging.ERROR, "http.exception",
+                    method=method, path=path, exc=type(exc).__name__,
+                    ms=elapsed_ms(started),
+                )
+                raise
+
+            status = response.status_code
+            level = logging.INFO if status < 400 else (logging.WARNING if status < 500 else logging.ERROR)
+            # 静态资源只在 DEBUG 下记录，避免刷屏；接口与页面始终记录。
+            if level == logging.INFO and path.startswith("/static/"):
+                level = logging.DEBUG
+            log_event(
+                _log, level, "http.request",
+                method=method, path=path, status=status,
+                ms=elapsed_ms(started), query_len=query_len or None,
+            )
+            response.headers["X-Request-Id"] = current_request_id()
+            return response
+        finally:
+            reset_request_id(token)
 
 
 class ResponseHeadersMiddleware(BaseHTTPMiddleware):
@@ -159,6 +248,22 @@ class ValidationError(ValueError):
 
 
 def validate_url(raw: str) -> str:
+    """校验入口：失败时记录原因（URL 只留主机），再原样抛出。"""
+    try:
+        return _validate_url_impl(raw)
+    except ValidationError as exc:
+        try:
+            host = urlsplit(str(raw or "").strip()).hostname or ""
+        except ValueError:
+            host = ""
+        log_event(
+            _log, logging.INFO, "validate.url_rejected",
+            reason=str(exc), host=host or None, url_len=len(str(raw or "")),
+        )
+        raise
+
+
+def _validate_url_impl(raw: str) -> str:
     """仅允许普通 http/https 公网 URL；拒绝凭据、控制字符与本机/内网地址。"""
     url = raw.strip()
     if not url or len(url) > _URL_MAX_LEN:
@@ -217,14 +322,19 @@ def assert_host_is_public(url: str) -> None:
         return
     try:
         infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
-    except (socket.gaierror, OSError, UnicodeError):
+    except (socket.gaierror, OSError, UnicodeError) as exc:
+        # 解析失败不阻断（离线环境），但要留下痕迹，便于区分「站点不可达」与「被拦」。
+        log_event(_log, logging.DEBUG, "validate.dns_failed", host=host, error=type(exc).__name__)
         return
+    resolved: list[str] = []
     for info in infos:
         raw = str(info[4][0]).split("%", 1)[0]
         try:
             addr = ipaddress.ip_address(raw)
         except ValueError:
             continue
+        if addr not in resolved:
+            resolved.append(str(addr))
         if (
             addr.is_loopback
             or addr.is_private
@@ -233,7 +343,12 @@ def assert_host_is_public(url: str) -> None:
             or addr.is_multicast
             or addr.is_unspecified
         ):
+            log_event(
+                _log, logging.WARNING, "validate.dns_private_blocked",
+                host=host, resolved_ip=str(addr), addrs=len(resolved),
+            )
             raise ValidationError("该域名解析到本机或内网地址，已拒绝（SSRF 防护）")
+    log_event(_log, logging.DEBUG, "validate.dns_ok", host=host, addrs=len(resolved))
 
 
 def validate_chrome_profile(profile: str | None) -> str:

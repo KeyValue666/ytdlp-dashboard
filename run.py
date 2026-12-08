@@ -9,10 +9,15 @@
 
 from __future__ import annotations
 
+import logging
+
 import uvicorn
 
 from app.config import CONFIG, ensure_cli_on_path
+from app.logging import get_logger, log_event
 from app.main import app
+
+_log = get_logger("app")
 
 
 def main() -> None:
@@ -20,6 +25,7 @@ def main() -> None:
     print(f"yt-dlp Dashboard 已启动：http://{CONFIG.host}:{CONFIG.port}（仅本机可访问）")
     if added:
         print(f"已补充命令行 PATH：{', '.join(added)}（用于定位 yt-dlp / FFmpeg）")
+        log_event(_log, logging.INFO, "app.path_augmented", added=",".join(added))
     uvicorn.run(
         app,
         host=CONFIG.host,

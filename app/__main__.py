@@ -5,10 +5,15 @@ host 来自配置且被强制为回环地址，关闭 access_log 以免把本机
 
 from __future__ import annotations
 
+import logging
+
 import uvicorn
 
 from .config import CONFIG, ensure_cli_on_path
+from .logging import get_logger, log_event
 from .main import app
+
+_log = get_logger("app")
 
 
 def main() -> None:
@@ -16,6 +21,7 @@ def main() -> None:
     print(f"yt-dlp Dashboard 已启动：http://{CONFIG.host}:{CONFIG.port}（仅本机可访问）")
     if added:
         print(f"已补充命令行 PATH：{', '.join(added)}")
+        log_event(_log, logging.INFO, "app.path_augmented", added=",".join(added))
     uvicorn.run(
         app,
         host=CONFIG.host,

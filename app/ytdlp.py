@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -22,6 +23,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .config import CONFIG
+from .logging import elapsed_ms, get_logger, log_event, mask_argv, mask_url
 from .security import (
     ValidationError,
     assert_host_is_public,
@@ -30,6 +32,8 @@ from .security import (
     validate_format_id,
     validate_url,
 )
+
+_log = get_logger("ytdlp")
 
 YTDLP_BIN = os.environ.get("YTDLP_BIN", "yt-dlp")
 FFMPEG_BIN = os.environ.get("FFMPEG_BIN", "ffmpeg")
@@ -163,8 +167,15 @@ def _run_capture(argv: list[str], timeout: int, max_bytes: int) -> CaptureResult
     """安全地运行外部命令：参数数组、shell=False、超时、输出大小上限。"""
     bin_path = _resolve_bin(argv[0])
     if not shutil.which(bin_path) and not Path(bin_path).is_file():
+        log_event(_log, logging.WARNING, "exec.missing", bin=argv[0], resolved=bin_path)
         raise ParseError("TOOL_MISSING", f"未找到命令：{argv[0]}", "请确认已安装并加入 PATH。")
     full_argv = [bin_path, *argv[1:]]
+    started = time.perf_counter()
+    # argv 进日志前必须脱敏：URL 只留主机，避免把签名参数写进终端或文件。
+    log_event(
+        _log, logging.DEBUG, "exec.start",
+        bin=bin_path, argv=mask_argv(full_argv), timeout=timeout, max_bytes=max_bytes,
+    )
     try:
         proc = subprocess.Popen(
             full_argv,
@@ -174,7 +185,9 @@ def _run_capture(argv: list[str], timeout: int, max_bytes: int) -> CaptureResult
             shell=False,
         )
     except (OSError, ValueError) as exc:
+        log_event(_log, logging.ERROR, "exec.spawn_failed", bin=bin_path, error=type(exc).__name__)
         raise ParseError("TOOL_MISSING", f"无法启动命令 {argv[0]}：{exc}", "请检查本机安装。") from None
+    log_event(_log, logging.DEBUG, "exec.spawned", pid=proc.pid, bin=bin_path)
 
     out_buf = bytearray()
     err_buf = bytearray()
@@ -223,6 +236,15 @@ def _run_capture(argv: list[str], timeout: int, max_bytes: int) -> CaptureResult
         proc.stderr.close()
     except OSError:
         pass
+    log_event(
+        _log,
+        logging.WARNING if (timed_out or state["overflow"] or returncode != 0) else logging.INFO,
+        "exec.end",
+        bin=Path(bin_path).name, rc=returncode,
+        timed_out=timed_out or None, overflow=state["overflow"] or None,
+        stdout_bytes=len(out_buf), stderr_bytes=len(err_buf),
+        ms=elapsed_ms(started),
+    )
     return CaptureResult(
         stdout=bytes(out_buf),
         stderr=bytes(err_buf),
@@ -262,12 +284,31 @@ def probe_tools() -> dict[str, Any]:
                     item["warning"] = f"yt-dlp 版本低于建议的 {CONFIG.min_ytdlp_version}，部分站点可能解析失败"
             result[key] = item
         except ParseError as exc:
+            log_event(_log, logging.WARNING, "tools.probe_failed", tool=key, code=exc.code, error=exc.message)
             result[key] = {"ok": False, "version": "", "error": exc.message}
     return result
 
 
 # ---------------------------------------------------------------- 错误分类
 def _classify_failure(cap: CaptureResult, timeout: int) -> ParseError:
+    """归类失败原因并记一条日志（只记错误码与长度，不记 stderr 原文）。"""
+    error = _classify_failure_impl(cap, timeout)
+    log_event(
+        _log,
+        logging.WARNING,
+        "parse.classified",
+        code=error.code,
+        auth=error.auth_required or None,
+        rc=cap.returncode,
+        timed_out=cap.timed_out or None,
+        overflow=cap.overflow or None,
+        stderr_len=len(cap.stderr),
+        detail_len=len(error.detail or "") or None,
+    )
+    return error
+
+
+def _classify_failure_impl(cap: CaptureResult, timeout: int) -> ParseError:
     """把失败归类为稳定错误码 + 后端摘要。
 
     展示层只使用 ``message`` / ``hint``；``detail`` 是脱敏后的原文摘要，
@@ -492,20 +533,33 @@ def build_parse_argv(url: str, use_cookies: bool, profile: str) -> list[str]:
 
 def do_parse(url: str, use_cookies: bool, chrome_profile: str) -> dict[str, Any]:
     """执行一次解析并返回严格白名单化的数据。"""
+    started = time.perf_counter()
     url = validate_url(url)
     assert_host_is_public(url)
     profile = validate_chrome_profile(chrome_profile)
     argv = build_parse_argv(url, use_cookies, profile)
+    log_event(
+        _log, logging.INFO, "parse.validated",
+        url=mask_url(url), cookies=use_cookies, profile=profile or None,
+    )
     cap = _run_capture(argv, CONFIG.parse_timeout, CONFIG.max_output_bytes)
     if cap.returncode != 0 or cap.timed_out or cap.overflow:
         raise _classify_failure(cap, CONFIG.parse_timeout)
     info = _parse_json(cap.stdout)
     if info is None:
+        log_event(
+            _log, logging.WARNING, "parse.bad_json",
+            rc=cap.returncode, stdout_bytes=len(cap.stdout), stderr_bytes=len(cap.stderr),
+        )
         raise ParseError(
             "BAD_JSON",
             "yt-dlp 返回的元数据不是有效 JSON",
             "请确认 yt-dlp 版本较新，且链接指向单个视频。",
         )
+    log_event(
+        _log, logging.DEBUG, "parse.json_ok",
+        keys=len(info), out_bytes=len(cap.stdout), ms=elapsed_ms(started),
+    )
 
     availability = str(info.get("availability") or "").strip().lower()
     raw_formats = info.get("formats")
@@ -531,6 +585,14 @@ def do_parse(url: str, use_cookies: bool, chrome_profile: str) -> dict[str, Any]
     for items in groups.values():
         for idx, item in enumerate(items):
             item["best"] = idx == 0
+
+    log_event(
+        _log, logging.INFO, "parse.formats",
+        raw=len(raw_formats), kept=len(normalized),
+        audio=len(groups["audio"]), video=len(groups["video"]), muxed=len(groups["muxed"]),
+        playlist=meta["is_playlist"], source=meta["source"],
+        availability=meta["availability"], ms=elapsed_ms(started),
+    )
 
     auth_required = availability in _AUTH_AVAILABILITY
     auth_source = "yt-dlp 元数据的 availability 字段" if auth_required else ""
@@ -620,21 +682,35 @@ class ParseCache:
 
         with self._lock:
             now = time.monotonic()
-            for key in [k for k, v in self._data.items() if now - v.created > self.ttl]:
+            expired = [k for k, v in self._data.items() if now - v.created > self.ttl]
+            for key in expired:
                 self._data.pop(key, None)
+            evicted: list[str] = []
             while len(self._data) >= self.capacity:
                 oldest = min(self._data.items(), key=lambda kv: kv[1].created)[0]
                 self._data.pop(oldest, None)
+                evicted.append(oldest)
             entry = CacheEntry(parse_id=secrets.token_urlsafe(16), url=url, formats=index, created=now)
             self._data[entry.parse_id] = entry
+            log_event(
+                _log, logging.DEBUG, "cache.put",
+                parse_id=entry.parse_id[:8], size=len(self._data),
+                expired=len(expired) or None, evicted=len(evicted) or None,
+            )
             return entry
 
     def get(self, parse_id: str) -> CacheEntry | None:
         with self._lock:
             entry = self._data.get(parse_id)
-            if entry is None or time.monotonic() - entry.created > self.ttl:
-                self._data.pop(parse_id, None)
+            if entry is None:
+                log_event(_log, logging.DEBUG, "cache.miss", parse_id=(parse_id or "")[:8], size=len(self._data))
                 return None
+            age = time.monotonic() - entry.created
+            if age > self.ttl:
+                self._data.pop(parse_id, None)
+                log_event(_log, logging.INFO, "cache.expired", parse_id=parse_id[:8], age_s=round(age, 1), ttl=self.ttl)
+                return None
+            log_event(_log, logging.DEBUG, "cache.hit", parse_id=parse_id[:8], age_s=round(age, 1))
             return entry
 
 

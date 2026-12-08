@@ -55,6 +55,11 @@ def _get_bool(name: str, default: bool = False) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _get_level(name: str, default: str = "INFO") -> str:
+    raw = (os.environ.get(name) or default).strip().upper()
+    return raw if raw in {"DEBUG", "INFO", "WARNING", "ERROR"} else default
+
+
 def _expand_roots(raw: str | None) -> tuple[Path, ...]:
     """把以 os.pathsep 分隔的根目录配置展开为去重后的绝对路径元组。"""
     if not raw:
@@ -98,6 +103,12 @@ class Settings:
     parse_cache_ttl: int = 1800
     parse_cache_capacity: int = 20
     tools_cache_ttl: int = 300
+
+    # 运行日志：默认只写 stderr；log_file 为空表示不落盘。
+    log_level: str = "INFO"
+    log_file: str = ""
+    log_max_bytes: int = 2 * 1024 * 1024
+    log_backups: int = 3
 
     # 允许的 Host / Origin 头（防 DNS rebinding 与第三方站点滥用本机服务）
     allowed_hosts: tuple[str, ...] = field(default_factory=tuple)
@@ -157,6 +168,10 @@ def load_settings() -> Settings:
         parse_cache_ttl=_get_int("YTDLP_PARSE_CACHE_TTL", 1800, 60, 86400),
         parse_cache_capacity=_get_int("YTDLP_PARSE_CACHE_CAPACITY", 20, 1, 500),
         tools_cache_ttl=_get_int("YTDLP_TOOLS_CACHE_TTL", 300, 10, 86400),
+        log_level=_get_level("YTDLP_LOG_LEVEL", "INFO"),
+        log_file=(os.environ.get("YTDLP_LOG_FILE") or "").strip(),
+        log_max_bytes=_get_int("YTDLP_LOG_MAX_BYTES", 2 * 1024 * 1024, 65536, 64 * 1024 * 1024),
+        log_backups=_get_int("YTDLP_LOG_BACKUPS", 3, 1, 20),
         allowed_hosts=allowed_hosts,
         allowed_origins=allowed_origins,
     )

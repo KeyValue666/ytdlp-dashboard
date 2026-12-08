@@ -9,12 +9,16 @@ SQL 全部使用参数化语句，不拼接任何用户输入。
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import threading
 import time
 from typing import Any, Callable
 
 from .config import CONFIG
+from .logging import elapsed_ms, get_logger, log_event
+
+_log = get_logger("db")
 
 KEY_AUDIO_DIR = "audio_dir"
 KEY_VIDEO_DIR = "video_dir"
@@ -113,6 +117,7 @@ def _run_sqlite_migrations(conn: sqlite3.Connection) -> int:
             "ON CONFLICT(id) DO UPDATE SET version = excluded.version",
             (version,),
         )
+        log_event(_log, logging.INFO, "db.migration_applied", backend="sqlite", version=version)
     return max(current, SCHEMA_VERSION)
 
 
@@ -137,6 +142,7 @@ def _run_mysql_migrations(conn) -> int:
                 "ON DUPLICATE KEY UPDATE version = VALUES(version)",
                 (version,),
             )
+            log_event(_log, logging.INFO, "db.migration_applied", backend="mysql", version=version)
     return max(current, SCHEMA_VERSION)
 
 
@@ -149,10 +155,15 @@ class SettingsStore:
         self._lock = threading.Lock()
         if self.backend not in {"sqlite", "mysql"}:
             raise StoreError(f"不支持的数据库后端：{self.backend}（可选值：sqlite / mysql）")
-        self._init_schema()
+        try:
+            self._init_schema()
+        except StoreError as exc:
+            log_event(_log, logging.ERROR, "db.init_failed", backend=self.backend, error=str(exc))
+            raise
 
     # ---------- schema ----------
     def _init_schema(self) -> None:
+        started = time.perf_counter()
         if self.backend == "sqlite":
             CONFIG.db_path.parent.mkdir(parents=True, exist_ok=True)
             conn = sqlite3.connect(str(CONFIG.db_path), timeout=5)
@@ -168,6 +179,16 @@ class SettingsStore:
                 self.schema_version = _run_mysql_migrations(conn)
             finally:
                 conn.close()
+        log_event(
+            _log, logging.INFO, "db.ready",
+            backend=self.backend,
+            target=str(CONFIG.db_path) if self.backend == "sqlite" else
+            f"{CONFIG.mysql_host}:{CONFIG.mysql_port}/{CONFIG.mysql_database}",
+            user=CONFIG.mysql_user if self.backend == "mysql" else None,
+            schema=self.schema_version,
+            expected=SCHEMA_VERSION,
+            ms=elapsed_ms(started),
+        )
 
     def _seed(self) -> None:
         """首次启动时把默认设置写入数据库（MySQL 无 UPSERT 种子时用）。"""
@@ -195,6 +216,7 @@ class SettingsStore:
 
     def set(self, key: str, value: str) -> None:
         if key not in _WRITABLE_KEYS:
+            log_event(_log, logging.WARNING, "db.set_rejected", key=key)
             raise StoreError("非法设置项")
         now = time.time()
         with self._lock:
@@ -222,6 +244,7 @@ class SettingsStore:
                         )
                 finally:
                     conn.close()
+        log_event(_log, logging.DEBUG, "db.set", key=key, value=value)
 
     def get_all(self) -> dict[str, Any]:
         raw = self._raw_all()

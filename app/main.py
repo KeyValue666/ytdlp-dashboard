@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import logging
+import platform
+import sys
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -13,14 +17,38 @@ from . import __version__
 from .api import router as api_router
 from .config import CONFIG, STATIC_DIR
 from .files import ensure_default_dirs
-from .security import LocalGuardMiddleware, ResponseHeadersMiddleware
+from .logging import elapsed_ms, get_logger, log_event
+from .security import LocalGuardMiddleware, RequestLogMiddleware, ResponseHeadersMiddleware
+from .state import STORE
+
+_log = get_logger("app")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    started = time.perf_counter()
     # 首次启动创建默认输出目录（仅限 Downloads 白名单内）；失败不阻断服务。
     ensure_default_dirs([CONFIG.default_audio_dir, CONFIG.default_video_dir])
+    log_event(
+        _log,
+        logging.INFO,
+        "app.start",
+        version=__version__,
+        url=f"http://{CONFIG.host}:{CONFIG.port}",
+        python=platform.python_version(),
+        platform=sys.platform,
+        db=CONFIG.db_backend,
+        schema=STORE.schema_version,
+        roots=len(CONFIG.allowed_roots),
+        allow_any_dir=CONFIG.allow_any_output_dir,
+        parse_timeout=CONFIG.parse_timeout,
+        rate=f"{CONFIG.rate_limit}/{CONFIG.rate_window}s",
+        log_level=CONFIG.log_level,
+        log_file=CONFIG.log_file or None,
+        ms=elapsed_ms(started),
+    )
     yield
+    log_event(_log, logging.INFO, "app.stop", version=__version__)
 
 
 app = FastAPI(
@@ -45,6 +73,8 @@ app.add_middleware(
 app.add_middleware(LocalGuardMiddleware)
 # 最外层统一补安全响应头与静态资源缓存策略。
 app.add_middleware(ResponseHeadersMiddleware)
+# 再外层记录每个请求：能覆盖被安全中间件直接拒绝的 403。
+app.add_middleware(RequestLogMiddleware)
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 app.include_router(api_router)

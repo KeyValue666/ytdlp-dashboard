@@ -1,5 +1,43 @@
 # 变更记录
 
+## v1.4.0 — 2026-12-08
+
+后端关键节点日志。不改变任何接口路径、请求体、响应结构与安全边界。
+
+### 新增
+
+- `app/logging.py`：结构化日志子系统。行格式 `时间 级别 [请求ID] 模块 事件 字段=值`，`kv()` 统一输出字段，`log_event()` 在级别未开启时零成本返回。
+- 请求级追踪：`RequestLogMiddleware` 为每个请求生成 ID，写进日志前缀并回写响应头 `X-Request-Id`；同步接口在 threadpool 中通过 contextvar 继承同一 ID。
+- 默认写 stderr；`YTDLP_LOG_FILE` 非空时额外写文件（`RotatingFileHandler`，默认 2MB × 3 份）。默认不落盘，不产生新的磁盘副作用。
+
+### 埋点覆盖
+
+- **启动**：`app.start` 记录版本、监听地址、Python / 平台、数据库后端、schema 版本、允许根数量、限流参数、日志级别与文件；`app.stop` 记录关闭。
+- **数据库**：`db.ready`（后端 / 目标 / schema / 耗时）、`db.migration_applied`（逐版本）、`db.set`（DEBUG）、`db.init_failed`。
+- **请求**：`http.request` 记录方法 / 路径 / 状态码 / 耗时 / query 长度；4xx 记 WARNING、5xx 记 ERROR；`/static/*` 降到 DEBUG 避免刷屏。
+- **安全**：`guard.host_rejected` / `origin_rejected` / `referer_rejected` / `cross_site_rejected` / `csrf_rejected`（只记「有没有带」与长度）、`ratelimit.reject`、`validate.url_rejected`、`validate.dns_private_blocked`、`validate.dns_failed`。
+- **解析**：`parse.start` / `validated` / `formats` / `ok` / `failed` / `invalid` / `busy` / `bad_json`、`parse.classified`（错误码 + stderr 长度）。
+- **子进程**：`exec.start`（argv 脱敏）/ `exec.spawned`（pid）/ `exec.end`（退出码、stdout / stderr 字节数、耗时、超时与溢出标记）、`exec.missing`、`exec.spawn_failed`；工具探测 `tools.probed` 逐项记录版本。
+- **命令**：`command.start` / `command.ok` / `command.rejected` / `command.roundtrip_failed` / `command.roundtrip_mismatch`，DEBUG 追加格式组合、容器判定依据与脱敏 argv。
+- **目录**：`dir.checked` / `dir.browsed` / `dir.create.start` / `dir.create.ok` / `dir.create_rejected` / `dir.default_ready` / `dir.default_failed`。
+- **缓存**：`cache.put` / `cache.hit` / `cache.miss` / `cache.expired`（DEBUG，含淘汰数量）。
+
+### 脱敏
+
+- `mask_url()`：URL 只保留 `scheme://host[:port]`，隐藏路径与查询串；带脱敏标记的形式幂等，不会被二次遮蔽。
+- `mask_argv()`：命令行里的 URL 自动降级为掩码，敏感键整段替换。
+- `kv()`：键名命中 token / csrf / cookie / authorization / password 等且为字符串时只输出长度；布尔与数字照常显示（`cookies=False` 这类信息不含密）。
+- `RedactFilter` 挂在每个 handler 上做兜底再扫一遍，终端与文件一致。yt-dlp 原始 stderr 只记长度，脱敏原文仅随响应返回。
+
+### 配置
+
+- 新增 `YTDLP_LOG_LEVEL`（默认 `INFO`）、`YTDLP_LOG_FILE`（默认空）、`YTDLP_LOG_MAX_BYTES`（2MB）、`YTDLP_LOG_BACKUPS`（3）；`.env.example` 同步。
+- uvicorn 自带的访问日志、httpx / httpcore 统一压到 WARNING，避免重复与原始 path 泄漏。
+
+### 测试
+
+- 新增 `tests/test_logging.py`：18 项，覆盖 URL / argv / 字段脱敏、脱敏幂等、请求 ID 注入、级别开关、`setup_logging` 幂等，以及 CSRF 拒绝、解析成功 / 失败、命令生成的日志内容与「敏感值不出现」断言。全量 **81 项通过**。
+
 ## v1.3.0 — 2026-12-08
 
 P0 工程加固：不新增业务功能，补齐缓存、版本、迁移、错误、DNS、CSP、测试七块地基。

@@ -8,12 +8,16 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from pathlib import Path
 from typing import Any, Iterable
 
 from .config import CONFIG
+from .logging import get_logger, log_event
+
+_log = get_logger("files")
 
 _ILLEGAL_FILENAME = re.compile(r'[/\\:*?"<>|]')
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -204,9 +208,19 @@ def ensure_default_dirs(paths: Iterable[str]) -> None:
         try:
             path = normalize_dir(raw)
             if is_within(path, CONFIG.allowed_roots):
+                existed = path.is_dir()
                 path.mkdir(parents=True, exist_ok=True, mode=0o755)
-        except (OSError, DirError):
-            pass
+                log_event(
+                    _log, logging.DEBUG, "dir.default_ready",
+                    path=str(path), created=not existed,
+                )
+            else:
+                log_event(_log, logging.DEBUG, "dir.default_skipped", path=str(path), reason="不在允许根路径内")
+        except (OSError, DirError) as exc:
+            log_event(
+                _log, logging.WARNING, "dir.default_failed",
+                path=str(raw), error=type(exc).__name__, errno=getattr(exc, "errno", None),
+            )
 
 
 # ---------------------------------------------------------------- 文件名

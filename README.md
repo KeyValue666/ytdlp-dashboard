@@ -39,6 +39,7 @@ ytdlp-dashboard/
 │   ├── __init__.py
 │   ├── __main__.py           # 启动入口：python3 -m app
 │   ├── config.py             # 配置（强制回环绑定、允许根、限制项）
+│   ├── logging.py            # 结构化日志：脱敏、请求 ID、级别与落盘轮转
 │   ├── db.py                 # SQLite / 可选 MySQL 设置持久化
 │   ├── models.py             # 请求体校验（Pydantic）
 │   ├── security.py           # CSRF / Host / Origin / 限流 / 输入校验 / 错误脱敏
@@ -56,6 +57,7 @@ ytdlp-dashboard/
 ├── tests/
 │   ├── test_core.py          # 纯函数离线自检（36 项）
 │   ├── test_api.py           # 接口层 TestClient + DNS 校验（19 项）
+│   ├── test_logging.py       # 日志脱敏与埋点（18 项）
 │   └── test_frontend_contract.py  # 前端 DOM / 接口契约（8 项）
 └── data/                     # 运行时生成，已忽略，不入库
     └── settings.db           # SQLite 数据库
@@ -152,12 +154,35 @@ cp .env.example .env
 | `YTDLP_MIN_VERSION` | `2024.01.01` | 低于此版本给出警告 |
 | `YTDLP_PARSE_CACHE_TTL` / `YTDLP_PARSE_CACHE_CAPACITY` | `1800` / `20` | 解析结果的进程内缓存时长（秒）与最多条数 |
 | `YTDLP_TOOLS_CACHE_TTL` | `300` | yt-dlp / FFmpeg / FFprobe 版本探测结果缓存时长（秒） |
+| `YTDLP_LOG_LEVEL` | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR` |
+| `YTDLP_LOG_FILE` | 空 | 留空只打印到终端；填路径才额外落盘（轮转） |
+| `YTDLP_LOG_MAX_BYTES` / `YTDLP_LOG_BACKUPS` | `2097152` / `3` | 单个日志文件上限与保留个数 |
 
 **SQLite 是默认数据库**，首次启动自动建表，只保存用户设置：音频输出目录、视频输出目录、最近使用的文件名规则、Chrome Cookie 默认勾选状态、Chrome profile 名称、允许的目录根路径。不保存 Cookie、不保存 yt-dlp 原始 JSON、不保存解析结果、不保存下载历史。
 
 设置库带 `schema_version` 表与幂等迁移框架（SQLite / MySQL 各一套）：启动时自动把结构升到当前版本，已有设置原样保留；后续新增表只需追加一条迁移函数。
 
 允许根目录由 `.env` 的 `YTDLP_ALLOWED_ROOTS` 在服务端启动时配置，不在页面上编辑；服务端会拒绝系统目录、用户主目录本身、隐藏目录等敏感路径。页面「本机设置」只配置音频 / 视频输出目录、文件名规则与 Cookie 开关。数据库文件与所有运行数据都在 `.gitignore` 内，**不会进入 git**。
+
+### 运行日志
+
+默认只打印到启动服务的终端（stderr），不落盘。每行格式为
+`时间 级别 [请求ID] 模块 事件 字段=值`，同一个请求的日志共享同一个请求 ID，响应头 `X-Request-Id` 里也有，方便对照。
+
+```
+21:37:49.475 INFO  [25313a96e749] ytdlp.api        parse.start url=https://www.youtube.com/<路径与查询串已隐藏，含query> cookies=False
+21:37:49.527 DEBUG [25313a96e749] ytdlp.security   validate.dns_ok host=www.youtube.com addrs=1
+21:37:49.529 DEBUG [25313a96e749] ytdlp.ytdlp      exec.spawned pid=39661 bin=/opt/homebrew/bin/yt-dlp
+21:37:49.980 WARNING [25313a96e749] ytdlp.ytdlp    exec.end bin=yt-dlp rc=1 stdout_bytes=5 stderr_bytes=1650 ms=452.5
+21:37:49.981 WARNING [25313a96e749] ytdlp.ytdlp    parse.classified code=NETWORK_ERROR rc=1 stderr_len=1650 detail_len=611
+21:37:49.981 WARNING [25313a96e749] ytdlp.security http.request method=POST path=/api/parse status=400 ms=506.5
+```
+
+**INFO（默认）覆盖的关键节点**：启动摘要（版本 / 端口 / Python / 数据库 / schema 版本 / 允许根数量 / 限流参数）、数据库连接与每条迁移、每个工具探测结果、每个请求（方法 / 路径 / 状态码 / 耗时）、解析全过程（URL 主机、Cookie 开关、格式数量、缓存写入）、每次 yt-dlp / FFmpeg 子进程结束（退出码 / 输出字节数 / 耗时）、命令生成结果（格式组合、容器、输出模板、命令长度）、目录校验与创建、所有安全拒绝（Host / Origin / Referer / 跨站 / CSRF / 限流 / SSRF / DNS 内网）、所有接口错误码。
+
+**DEBUG 追加**：完整 argv（URL 已脱敏）、DNS 解析细节、格式归一化数量、容器判定依据、缓存命中与淘汰、默认目录创建明细。
+
+**日志里永远不会出现的**：URL 的路径与查询串（常含签名）、CSRF token 值、Cookie 内容、授权头、数据库密码、yt-dlp 原始 stderr 文本。脱敏在写入 handler 之前完成，文件与终端一致；落盘时还有一层兜底过滤器再扫一遍。
 
 ---
 
@@ -221,7 +246,7 @@ cp .env.example .env
 5. **复制命令**：生成命令后点复制，确认提示「命令已复制」；把命令贴到 zsh 里检查引号转义（含空格、`&`、单引号、`%` 的路径 / 文件名 / URL 都不能被 shell 拆开）。
 6. **重启后检查设置持久化**：保存设置 → 停掉服务 → 重新 `./scripts/start.sh` → 刷新页面，确认音频 / 视频目录、文件名规则、Cookie 默认状态、profile、允许根目录都还在。
 7. **异常与重试**：输入无效 URL、不可写目录、超时站点，确认有清晰错误信息、重试入口，且错误文本不含完整带签名的 URL、Cookie 或认证头。
-8. **离线自检**：`./.venv/bin/pip install -r requirements-dev.txt` → `./.venv/bin/python -m unittest discover -s tests -v`（63 项：纯函数 36、接口层 19、前端契约 8）。接口层使用 `TestClient` + 内存假存储，不读写真实 SQLite，也不会调用真实 yt-dlp。
+8. **离线自检**：`./.venv/bin/pip install -r requirements-dev.txt` → `./.venv/bin/python -m unittest discover -s tests -v`（81 项：纯函数 36、接口层 19、日志 18、前端契约 8）。接口层使用 `TestClient` + 内存假存储，不读写真实 SQLite，也不会调用真实 yt-dlp。
 
 ---
 

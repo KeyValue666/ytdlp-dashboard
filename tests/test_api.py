@@ -23,6 +23,8 @@ _ROOT.mkdir(parents=True, exist_ok=True)
 import os
 
 os.environ.setdefault("YTDLP_DB_PATH", str(_TMP / "settings.db"))
+# 接口测试不关心日志输出，压到 WARNING 保持测试报告干净。
+os.environ.setdefault("YTDLP_LOG_LEVEL", "WARNING")
 
 try:  # pragma: no cover - 取决于本机是否装了开发依赖
     import httpx  # noqa: F401
