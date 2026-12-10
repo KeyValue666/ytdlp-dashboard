@@ -1,4 +1,4 @@
-/* yt-dlp Dashboard 前端：纯原生 JS，无构建流程、无外部依赖。
+/* yt-dlp Dashboard 前端：原生 JS + Bootstrap 5 组件（Modal / Offcanvas / Toast，本地 vendor）。
    所有来自服务端 / 用户输入的内容插入 DOM 前一律 esc() 或 textContent。
    命令文本始终来自 /api/command 响应，前端不拼接、不执行。 */
 (() => {
@@ -17,18 +17,16 @@
     commandSignature: '',
   };
 
-  let toastTimer = null;
   let dirTimer = null;
   let filterTimer = null;
-  const overlayStack = [];
 
   // ------------------------------------------------------------ 基础工具
+  // Bootstrap Toast：自带自动消失、aria-live 与显示态管理，不再手动切 .hidden
   function toast(msg) {
     const el = $('toast');
     el.textContent = msg;
-    el.classList.remove('hidden');
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.add('hidden'), 2400);
+    const instance = bootstrap.Toast.getOrCreateInstance(el, { delay: 2400 });
+    instance.show();
   }
 
   async function api(path, { method = 'GET', body = null } = {}) {
@@ -153,57 +151,36 @@
     $('useCookies').checked = String(s.cookies_default) === '1';
   }
 
-  // ------------------------------------------------------------ 通用覆盖层（焦点陷阱 / inert / 焦点还原）
+  // ------------------------------------------------------------ 覆盖层：Bootstrap Modal / Offcanvas
+  // Modal 自带焦点陷阱、Esc、backdrop；Offcanvas 自带 backdrop 与 Esc，但不做焦点陷阱。
+  // 手写 inert / overlay 状态机已全部移除，这里只给 Offcanvas 补 Tab 循环。
   function focusables(root) {
     const sel = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])';
     return [...root.querySelectorAll(sel)].filter((el) =>
       !el.closest('.hidden') && el.getClientRects().length > 0);
   }
 
-  function syncInert() {
-    const app = document.querySelector('.app');
-    const drawer = $('settingsDrawer');
-    const modal = $('dirModal');
-    const backdrop = $('settingsBackdrop');
-    const drawerOpen = !drawer.classList.contains('hidden');
-    const modalOpen = !modal.classList.contains('hidden');
-    if (app) { if (drawerOpen || modalOpen) app.setAttribute('inert', ''); else app.removeAttribute('inert'); }
-    if (drawer) { if (modalOpen) drawer.setAttribute('inert', ''); else drawer.removeAttribute('inert'); }
-    if (backdrop) { if (modalOpen) backdrop.setAttribute('inert', ''); else backdrop.removeAttribute('inert'); }
+  function drawerInstance() {
+    return bootstrap.Offcanvas.getOrCreateInstance($('settingsDrawer'));
   }
 
-  function openOverlay(el, trigger) {
-    overlayStack.push({ el, trigger: trigger || document.activeElement });
-    el.classList.remove('hidden');
-    syncInert();
-    const list = focusables(el);
-    if (list.length) list[0].focus();
-  }
-
-  function closeOverlay(el) {
-    el.classList.add('hidden');
-    let rec = null;
-    for (let i = overlayStack.length - 1; i >= 0; i -= 1) {
-      if (overlayStack[i].el === el) { rec = overlayStack.splice(i, 1)[0]; break; }
-    }
-    syncInert();
-    if (rec && rec.trigger && document.contains(rec.trigger)) {
-      try { rec.trigger.focus(); } catch (_) { /* 忽略焦点还原失败 */ }
-    }
-  }
-
-  function activeOverlay() {
-    return overlayStack.length ? overlayStack[overlayStack.length - 1].el : null;
+  function modalInstance() {
+    return bootstrap.Modal.getOrCreateInstance($('dirModal'));
   }
 
   function openDrawer() {
-    $('settingsBackdrop').classList.remove('hidden');
-    openOverlay($('settingsDrawer'), $('btnSettings'));
+    drawerInstance().show();
   }
 
-  function closeDrawer() {
-    closeOverlay($('settingsDrawer'));
-    $('settingsBackdrop').classList.add('hidden');
+  // 覆盖层打开时不触发全局快捷键，避免在抽屉 / 弹窗内误触发解析或复制。
+  function overlayOpen() {
+    return !!document.querySelector('.modal.show, .offcanvas.show');
+  }
+
+  function isTypingTarget(el) {
+    if (!el) return false;
+    const tag = el.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
   }
 
   function setRailExpanded(on) {
@@ -254,6 +231,10 @@
       $('parseOk').textContent = '✓ 解析成功，下方已按步骤展开。可随时修改网址重新解析。';
       $('parseOk').classList.remove('hidden');
       renderParseResult(d);
+      // 解析完成后把视图带到视频摘要，用户不用手动找「接下来看哪」
+      if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        $('videoSummaryCard').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
     } catch (e) {
       $('parseStatus').classList.add('hidden');
       $('parseOk').classList.add('hidden');
@@ -743,11 +724,11 @@
       state.modalPath = $(id).value.trim() || fallback || state.roots[0] || '';
     }
     $('modalNew').classList.add('hidden');
-    openOverlay($('dirModal'), document.activeElement);
+    modalInstance().show();
     loadDirs(state.modalPath);
   }
 
-  function closeDirModal() { closeOverlay($('dirModal')); }
+  function closeDirModal() { modalInstance().hide(); }
 
   async function createFolder() {
     const name = $('newFolderName').value.trim();
@@ -995,7 +976,10 @@
   function bindEvents() {
     $('btnParse').addEventListener('click', doParse);
     $('btnRetry').addEventListener('click', doParse);
-    $('urlInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') doParse(); });
+    $('urlInput').addEventListener('keydown', (e) => {
+      // 带修饰键的 Enter 交给全局快捷键处理，避免同一次按键触发两次解析
+      if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) doParse();
+    });
 
     $('useCookies').addEventListener('change', () => {
       $('cookiesDefault').checked = $('useCookies').checked;
@@ -1074,10 +1058,8 @@
       if (state.parse) applyDefaultFilename(state.parse.suggested_names);
     });
 
-    // 设置抽屉
+    // 设置抽屉（Offcanvas 自带 backdrop 点击与 Esc 关闭，关闭按钮走 data-bs-dismiss）
     $('btnSettings').addEventListener('click', openDrawer);
-    $('btnCloseSettings').addEventListener('click', closeDrawer);
-    $('settingsBackdrop').addEventListener('click', closeDrawer);
     $('railToggle').addEventListener('click', () => {
       setRailExpanded(!$('summaryRail').classList.contains('expanded'));
     });
@@ -1090,7 +1072,6 @@
     ['audioDir', 'videoDir'].forEach((id) => {
       $(id).addEventListener('click', () => openDirModal(id === 'audioDir' ? 'audio' : 'video'));
     });
-    $('btnCloseModal').addEventListener('click', closeDirModal);
     $('btnParent').addEventListener('click', () => { if (state.modalParent) loadDirs(state.modalParent); });
     $('modalList').addEventListener('click', (e) => {
       const item = e.target.closest('[data-path]');
@@ -1111,7 +1092,6 @@
         toast('已选择文件夹，点「保存设置」后重启仍保留');
       }
     });
-    $('dirModal').addEventListener('click', (e) => { if (e.target === $('dirModal')) closeDirModal(); });
 
     $('btnGenerate').addEventListener('click', generateCommand);
     $('btnCopy').addEventListener('click', copyCommand);
@@ -1126,25 +1106,43 @@
       } catch (e) { toast(`检查失败：${e.message}`); }
     });
 
-    // 覆盖层：Escape 关闭最上层、Tab 焦点循环
+    // 覆盖层：Escape / backdrop 关闭由 Bootstrap 组件自己处理（keyboard 默认开启）。
+    // Offcanvas 不带焦点陷阱，这里只给它补 Tab 循环；目录 Modal 打开时不插手。
     document.addEventListener('keydown', (e) => {
-      const overlay = activeOverlay();
-      if (!overlay) return;
-      if (e.key === 'Escape') {
+      if (e.key !== 'Tab') return;
+      const drawer = $('settingsDrawer');
+      if (!drawer.classList.contains('show') || document.querySelector('.modal.show')) return;
+      const list = focusables(drawer);
+      if (!list.length) return;
+      const first = list[0], last = list[list.length - 1];
+      const inside = drawer.contains(document.activeElement);
+      if (e.shiftKey && (!inside || document.activeElement === first)) {
+        e.preventDefault(); last.focus();
+      } else if (!e.shiftKey && (!inside || document.activeElement === last)) {
+        e.preventDefault(); first.focus();
+      }
+    });
+
+    // 全局快捷键：与页面提示一致（⌘/Ctrl+Enter 解析、/ 聚焦筛选、⌘/Ctrl+Shift+C 复制）
+    document.addEventListener('keydown', (e) => {
+      if (overlayOpen()) return;
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key === 'Enter') {
         e.preventDefault();
-        if (overlay === $('dirModal')) closeDirModal(); else closeDrawer();
+        if (!$('btnParse').disabled) doParse();
         return;
       }
-      if (e.key === 'Tab') {
-        const list = focusables(overlay);
-        if (!list.length) return;
-        const first = list[0], last = list[list.length - 1];
-        const inside = overlay.contains(document.activeElement);
-        if (e.shiftKey && (!inside || document.activeElement === first)) {
-          e.preventDefault(); last.focus();
-        } else if (!e.shiftKey && (!inside || document.activeElement === last)) {
-          e.preventDefault(); first.focus();
+      if (mod && e.shiftKey && (e.key === 'c' || e.key === 'C')) {
+        if (state.command && !$('btnCopy').disabled) {
+          e.preventDefault();
+          copyCommand();
         }
+        return;
+      }
+      if (e.key === '/' && !mod && !e.altKey && !isTypingTarget(e.target)) {
+        if ($('resultCard').classList.contains('hidden')) return;
+        e.preventDefault();
+        $('formatFilter').focus();
       }
     });
   }

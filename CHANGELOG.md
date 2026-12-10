@@ -1,5 +1,27 @@
 # 变更记录
 
+## v1.5.0 — 2026-12-10
+
+前端 UI 框架升级：引入本地化 Bootstrap 5.3.3 组件并重做页面与交互。不改变任何后端接口、请求体、响应结构、命令生成逻辑与安全边界。
+
+### 变更
+
+- `static/vendor/` 新增 `bootstrap.min.css` 与 `bootstrap.bundle.min.js`（Bootstrap 5.3.3，MIT）。本地文件、离线可用、不走 CDN、不需要 Node 构建链；CSP 仍是 `default-src 'self'`，静态资源仍由服务端统一返回 `Cache-Control: no-cache` + ETag，页面不含 `?v=`。
+- `static/index.html` 改用 Bootstrap 的顶栏、卡片、表单控件、Offcanvas 设置抽屉、Modal 目录浏览弹窗与 Toast 轻提示；全部 DOM id、`data-*`、`aria-*`、`.hidden` 显隐语义与 9 个 `/api` 路径保持不变，命令文本仍只由 `/api/command` 响应经 `textContent` 写入。
+- `static/styles.css` 改为覆盖 `--bs-*` 变量的 macOS 浅色皮肤，保留响应式断点、焦点态与自定义组件样式。
+- `static/app.js`：手写 overlay / inert / 焦点陷阱状态机移除，改用 Bootstrap 的 Modal / Offcanvas / Toast 实例；Escape 与 backdrop 关闭交给组件，Offcanvas 的 Tab 焦点循环保留为一段小补丁（Modal 自带焦点陷阱）。
+- 补齐页面提示中承诺、被上一轮中断漏掉的快捷键：⌘/Ctrl+Enter 解析、`/` 聚焦格式筛选、⌘/Ctrl+Shift+C 复制命令；覆盖层打开时全局快捷键让位，输入框内按 `/` 仍可正常输入。
+- 修复中断残留的 `activeOverlay()` 未定义调用（原 Escape 分支会抛 ReferenceError），并清理随之产生的孤儿函数 `closeDrawer` / `isDrawerOpen`。
+- 修复 `static/styles.css` 头部注释里的 `fmt-*/sum-*/modal-item`：`*/` 会提前闭合 CSS 注释，导致紧随其后的 `:root` 变量块被浏览器整条丢弃，所有颜色变量与主按钮皮肤失效。改为不含 `*/` 的写法；纯文本 DOM 冒烟会校验 `--accent` 与主按钮背景色真实生效，避免这类静默失效再次溜过。
+- 版本号唯一来源 `app/__init__.py::__version__` 升到 `1.5.0`。
+
+### 验证
+
+- `node --check static/app.js`、`python3 -m compileall -q app`、`./.venv/bin/python -m unittest discover -s tests`（85 项：纯函数 40、接口层 19、日志 18、前端契约 8）、静态未定义函数扫描、无头浏览器纯文本 `--dump-dom` 冒烟、8766 端口接口与安全头回归。
+- 按项目约定**未使用任何截图 / 视觉模型分析**，也未读取或提交本机 Cookie 文件；验证全部基于静态检查、DOM 契约与纯文本输出。
+
+---
+
 ## v1.4.1 — 2026-12-08
 
 修复 Cookie 读取失败的错误分类。不改变接口、请求体与响应结构。

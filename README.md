@@ -50,12 +50,15 @@ ytdlp-dashboard/
 │   ├── state.py              # 设置存储单例
 │   └── main.py               # FastAPI 装配
 ├── static/
-│   ├── index.html            # 页面骨架
-│   ├── styles.css            # 样式（含窄屏适配）
-│   └── app.js                # 原生 JS 交互
+│   ├── index.html            # 页面骨架（Bootstrap 结构）
+│   ├── styles.css            # 样式（含窄屏适配与 Bootstrap 变量覆盖）
+│   ├── app.js                # 原生 JS 交互（Bootstrap 组件 + 业务逻辑）
+│   └── vendor/               # 本地 Bootstrap 5.3.3，离线可用、无构建链
+│       ├── bootstrap.min.css
+│       └── bootstrap.bundle.min.js
 ├── scripts/start.sh          # 本机启动脚本
 ├── tests/
-│   ├── test_core.py          # 纯函数离线自检（36 项）
+│   ├── test_core.py          # 纯函数离线自检（40 项）
 │   ├── test_api.py           # 接口层 TestClient + DNS 校验（19 项）
 │   ├── test_logging.py       # 日志脱敏与埋点（18 项）
 │   └── test_frontend_contract.py  # 前端 DOM / 接口契约（8 项）
@@ -237,6 +240,8 @@ cp .env.example .env
 
 未选格式、目录无效、文件名为空时「生成命令」按钮禁用。静态资源由服务端统一返回 `Cache-Control: no-cache` 并用 ETag 回源校验（未修改时返回 304），改动前端后普通刷新即可生效，**不再需要手工维护 `?v=` 版本号**。应用版本统一由 `app/__init__.py::__version__` 提供，页脚显示当前版本。
 
+**前端框架与快捷键**：页面使用本地化 Bootstrap 5.3.3（CSS / JS 均在 `static/vendor/`，不走 CDN、不需要 Node 构建链），设置抽屉是 Offcanvas、目录浏览是 Modal、轻提示是 Toast；`static/styles.css` 只覆盖 `--bs-*` 变量做 macOS 浅色皮肤。Escape 与点击遮罩关闭由组件处理，Offcanvas 另有一小段 Tab 焦点循环补丁。快捷键：`⌘/Ctrl + Enter` 解析、`/` 聚焦格式筛选（输入框内不拦截，可正常输入 `/`）、`⌘/Ctrl + Shift + C` 复制命令；抽屉或弹窗打开时全局快捷键让位。
+
 ---
 
 ## 9. 手动验收步骤
@@ -248,7 +253,10 @@ cp .env.example .env
 5. **复制命令**：生成命令后点复制，确认提示「命令已复制」；把命令贴到 zsh 里检查引号转义（含空格、`&`、单引号、`%` 的路径 / 文件名 / URL 都不能被 shell 拆开）。
 6. **重启后检查设置持久化**：保存设置 → 停掉服务 → 重新 `./scripts/start.sh` → 刷新页面，确认音频 / 视频目录、文件名规则、Cookie 默认状态、profile、允许根目录都还在。
 7. **异常与重试**：输入无效 URL、不可写目录、超时站点，确认有清晰错误信息、重试入口，且错误文本不含完整带签名的 URL、Cookie 或认证头。
-8. **离线自检**：`./.venv/bin/pip install -r requirements-dev.txt` → `./.venv/bin/python -m unittest discover -s tests -v`（81 项：纯函数 36、接口层 19、日志 18、前端契约 8）。接口层使用 `TestClient` + 内存假存储，不读写真实 SQLite，也不会调用真实 yt-dlp。
+8. **离线自检**：`./.venv/bin/pip install -r requirements-dev.txt` → `./.venv/bin/python -m unittest discover -s tests -v`（85 项：纯函数 40、接口层 19、日志 18、前端契约 8）。接口层使用 `TestClient` + 内存假存储，不读写真实 SQLite，也不会调用真实 yt-dlp。
+
+9. **UI 组件与快捷键**：点「设置」确认抽屉打开、Escape 关闭且焦点不会跑到背景；从抽屉点「浏览…」确认目录弹窗在上层、Escape 只关弹窗；确认 ⌘/Ctrl+Enter 解析、`/` 聚焦筛选、⌘/Ctrl+Shift+C 复制命令生效，输入框内按 `/` 仍可输入字符。
+10. **离线资源**：断网刷新页面，确认样式、抽屉、弹窗与提示仍正常，页面没有引用任何外部 CDN。
 
 ---
 
