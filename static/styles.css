@@ -168,6 +168,8 @@ code, pre, kbd { font-family: var(--mono); }
 
 /* ============================ 卡片与阶段 ============================ */
 .card {
+  /* 覆盖 Bootstrap .card 的 display:flex / height:100%，项目卡片按普通块级布局 */
+  display: block; height: auto;
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
@@ -190,8 +192,9 @@ code, pre, kbd { font-family: var(--mono); }
   border: 1px solid var(--line-strong); border-radius: 999px; padding: 2px 8px;
   white-space: nowrap;
 }
-.stage > :not(.card-head),
+/* 组件各自负责左右 20px margin 与内边距；不再用通用 padding 覆盖组件自己的 padding */
 .stage .fold-body { padding: 0 20px 20px; }
+.stage > .error-box { margin: 14px 20px 0; }
 .stage .fold-body > *:first-child { margin-top: 16px; }
 
 /* ============================ 首屏 hero ============================ */
@@ -290,12 +293,19 @@ code, pre, kbd { font-family: var(--mono); }
 .sum-chip.warn { color: var(--warn); background: var(--warn-bg); }
 
 .video-meta {
-  margin: 16px 20px 0;
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 1px;
-  background: var(--line); border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+  margin: 16px 20px 20px;
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0;
+  background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
 }
-.meta-item { background: var(--card); padding: 10px 12px; min-width: 0; }
-.meta-item.wide { grid-column: 1 / -1; }
+.meta-item {
+  background: var(--card); padding: 10px 12px; min-width: 0;
+  border-bottom: 1px solid var(--line);
+}
+/* 首项 / 末项 / wide 项跨满整行，避免 auto-fit 留下空列露出大片底色 */
+.meta-item.wide,
+.video-meta > .meta-item:first-child,
+.video-meta > .meta-item:last-child { grid-column: 1 / -1; }
+.video-meta > .meta-item:last-child { border-bottom: 0; }
 .meta-item .k { font-size: 0.6875rem; color: var(--faint); margin-bottom: 2px; }
 .meta-item .v { font-size: 0.875rem; word-break: break-word; }
 
@@ -308,7 +318,7 @@ code, pre, kbd { font-family: var(--mono); }
 /* ============================ 02 格式选择 ============================ */
 /* 一级媒体类型：segmented control（JS 依赖 .tab / .active / disabled） */
 .segmented {
-  display: inline-flex; gap: 2px; margin: 16px 20px 0;
+  display: inline-flex; align-self: flex-start; gap: 2px; margin: 16px 20px 0;
   background: rgba(0, 0, 0, 0.05); border-radius: 10px; padding: 2px;
 }
 .segmented .tab {
@@ -581,6 +591,7 @@ footer {
   .topbar-inner { padding: 6px 16px; }
   .layout { padding: 16px; }
   .form-grid { grid-template-columns: 1fr; }
+  .video-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .empty-steps { grid-template-columns: 1fr 1fr; }
   .mode-switch, .split-grid { grid-template-columns: 1fr; }
 
@@ -599,6 +610,7 @@ footer {
 
 @media (max-width: 520px) {
   .url-row { flex-direction: column; }
+  .video-meta { grid-template-columns: minmax(0, 1fr); }
   .empty-steps { grid-template-columns: 1fr; }
   .brand-text p { display: none; }
 }

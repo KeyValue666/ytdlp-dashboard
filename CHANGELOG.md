@@ -1,5 +1,23 @@
 # 变更记录
 
+## v1.5.1 — 2026-12-10
+
+修复 v1.5.0 引入本地 Bootstrap 后出现的两处 UI 错位。纯 CSS 改动，不改接口、DOM、命令生成与后端。
+
+### 修复
+
+- **Bootstrap `.card` 类名冲突**：Bootstrap 把 `.card` 设为 `display: flex; flex-direction: column`，项目自定义 `.card` 未覆盖 `display`，导致所有卡片变 flex 容器。`.segmented`（媒体类型切换，`inline-flex`）作为 flex item 被拉伸到满宽，灰色背景条铺满整行、tab 挤在左侧。现在 `.card` 显式 `display: block; height: auto`，并给 `.segmented` 加 `align-self: flex-start` 双保险。实测切换条宽度从 766px 回到 260px。
+- **通用 padding 覆盖组件内边距**：`.stage > :not(.card-head)` 的 `padding: 0 20px 20px` 特异性高于组件规则，把 `.format-tools` 的 `padding: 12px`、`.segmented` 的 `padding: 2px` 覆盖掉，同时与组件自带的 20px 左右 margin 叠加成双重间距。现在删除该通用规则，组件各自负责 margin / padding；只保留 `.stage .fold-body` 的内边距，并给 stage 内的 `.error-box` 补左右 margin。
+- **视频摘要网格大片灰底**：`.video-meta` 原用 `background: var(--line)` 加 `gap: 1px` 画网格线，配合 `auto-fit` 与跨列项会留下空列露出灰色底色；v1.5.0 修好 `:root` 后 `--line` 生效，灰块才显形。改为固定 4 列、白底、`gap: 0`、格子自画行分隔线，首项 / 末项 / wide 项跨满整行；窄屏降为 2 列 / 1 列。
+
+### 验证
+
+- 85 项 unittest、`node --check`、`compileall`、8 项前端契约、`git diff --check`、CSS 注释闭合检查均通过。
+- 无头 Chrome 纯文本 `--dump-dom` 在 1280px 与 420px 两种宽度下读 computed style：`.card` 为 `block`、切换条回到内容宽度且 padding 为 `2px`、`.format-tools` padding 为 `12px`、`.video-meta` 与全部格子均为白底且无空列、`--accent` 生效；首页 JS 初始化正常，无运行时错误。
+- 按约定未截图、未使用视觉模型分析，未接触本机 Cookie 文件。
+
+---
+
 ## v1.5.0 — 2026-12-10
 
 前端 UI 框架升级：引入本地化 Bootstrap 5.3.3 组件并重做页面与交互。不改变任何后端接口、请求体、响应结构、命令生成逻辑与安全边界。
